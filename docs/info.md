@@ -9,15 +9,22 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
-Protocol emulator
+The Chameleon Protocol Emulator is a hardware design implemented in Verilog.
+It emulates the target communication protocol by processing input signals
+and generating the corresponding output responses.
+
+Describe your actual module architecture, state machine, inputs, outputs,
+and protocol behavior here.
 
 ## How to test
 
-Explain how to use your project
-Protocol emulator
+The design can be tested using the project's simulation testbench.
+
+1. Run the simulation testbench.
+2. Apply representative input sequences.
+3. Verify that the outputs match the expected protocol behavior.
+4. Check corner cases and reset behavior.
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
-Protocol emulator
+N/A
