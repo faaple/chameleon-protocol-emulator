@@ -15,7 +15,9 @@ Protocol emulator
 ## How to test
 
 Explain how to use your project
+Protocol emulator
 
 ## External hardware
 
 List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Protocol emulator
