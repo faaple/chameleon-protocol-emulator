@@ -6,7 +6,12 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v engine.v
+PROJECT_SOURCES = project.v \
+	control/command_controller.v \
+    engine/engine.v \
+    engine/pin_interface.v \
+    engine/program_memory.v \
+    spi/spi_slave.v
 export PYTHONPATH := $(PWD)/..:$(PYTHONPATH)
 
 ifneq ($(GATES),yes)
