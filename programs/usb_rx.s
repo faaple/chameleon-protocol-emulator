@@ -6,12 +6,14 @@
 next: cfg crc, 0
       xfer rx, sync
       xfer rx, 8          ; PID
-      push
+      ; restart the CRC before push: the next bit can be only 4 clocks away
       jcond isr0 0 hand   ; handshake packets carry no CRC
       jcond isr1 1 data
       cfg crc, 1          ; token: CRC5
+      push
       jmp body
 data: cfg crc, 2          ; data: CRC16
+      push
 body: xfer rx, 8
       jcond eop 1 done
       push
@@ -20,7 +22,8 @@ done: jcond err 1 bad
       jcond crcok 1 good
 bad:  cfg status, 2
       jmp next
-hand: xfer rx, 8          ; should end at once with EOP
+hand: push
+      xfer rx, 8          ; should end at once with EOP
       jcond eop 0 bad
       jcond err 1 bad
 good: cfg status, 1

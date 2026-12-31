@@ -4,6 +4,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 from asm import assemble
+from line_noise import waveform
 from test_usb import J, data_packet, encode_packet
 
 PROGRAMS = Path(__file__).resolve().parent.parent / "programs"
@@ -42,8 +43,10 @@ class Chip:
         await self.wait(5)
         return got
 
-    async def start(self, name):
+    async def start(self, name, period=None):
         words = assemble((PROGRAMS / name).read_text())
+        if period:                         # change the "cfg period" word
+            words = [(w & 0xFF00) | period if w >> 8 == 0xE2 else w for w in words]
         await self.spi(2, 0)
         await self.spi(1, 0, *[b for w in words for b in (w >> 8, w & 255)])
         await self.spi(2, 1)
@@ -144,3 +147,117 @@ async def usb_receive(dut):
         if flags & 2:
             got.append(byte)
     assert status == 1 and [(b >> i) & 1 for b in got for i in range(8)] == bits
+
+
+# ---- I2C: a fake target on uio[0]=SDA, uio[1]=SCL ----
+
+async def i2c_probe(chip, address, ack, stretch=0):
+    dut = chip.dut
+    sda = scl = 1
+    bits, highs, lows, events = [], [], [], []
+    target_sda_low, hold, since, falls = False, 0, 0, 0
+    for _ in range(40000):
+        await FallingEdge(dut.clk)
+        low = int(dut.uio_oe.value) & ~int(dut.uio_out.value)
+        chip_releases_scl = not low & 2
+        new_scl = int(chip_releases_scl and hold == 0)
+        if hold and chip_releases_scl:     # stretch after the chip lets go
+            hold -= 1
+        new_sda = int(not (low & 1) and not target_sda_low)
+        since += 1
+        if scl and new_scl and new_sda != sda:
+            events.append("start" if not new_sda else "stop")
+        if new_scl and not scl:
+            lows.append(since)
+            since = 0
+            bits.append(new_sda)
+        elif scl and not new_scl:
+            highs.append(since)
+            since, hold = 0, stretch
+            falls += 1                     # 1 = end of START, 9 = end of bit 8
+            target_sda_low = ack and falls == 9
+        sda, scl = new_sda, new_scl
+        dut.uio_in.value = sda | scl << 1
+        if "stop" in events:
+            break
+    assert events == ["start", "stop"], events
+    assert int("".join(map(str, bits[:8])), 2) == address
+    assert bits[8] == (0 if ack else 1)
+    assert len(bits) == 10                 # 8 data, ACK, STOP
+    assert min(highs[1:]) >= 240, highs    # standard mode: high >= 4.0 us
+    assert min(lows) >= 282, lows          # low >= 4.7 us
+
+async def i2c_case(dut, ack, stretch):
+    chip = await setup(dut)
+    dut.uio_in.value = 3
+    await chip.start("i2c_probe.s")
+    for address in (0xA0, 0x3D):
+        task = cocotb.start_soon(i2c_probe(chip, address, ack, stretch))
+        await chip.spi(3, address)
+        await task
+        await chip.wait(700)
+        result = await chip.read()
+        assert result is not None and result & 1 == (0 if ack else 1)
+
+@cocotb.test()
+async def i2c_ack(dut):
+    await i2c_case(dut, True, 0)
+
+@cocotb.test()
+async def i2c_nack(dut):
+    await i2c_case(dut, False, 0)
+
+@cocotb.test()
+async def i2c_clock_stretching(dut):
+    await i2c_case(dut, True, 900)
+
+# ---- full-speed USB: D+ = uio[1], D- = uio[0] ----
+
+@cocotb.test()
+async def usb_full_speed_transmit(dut):
+    chip = await setup(dut)
+    await chip.start("usb_tx.s", period=5)
+    for payload in (b"", b"\x00\xff\x5a", b"\xff" * 8):
+        want = encode_packet(data_packet(0xC3, payload))
+        send = cocotb.start_soon(chip.spi(3, 0x80, 0xC3, *payload))
+        while not int(dut.uio_oe.value) & 1:
+            await FallingEdge(dut.clk)
+        for symbol in want:                # check every clock
+            for _ in range(5):
+                v = int(dut.uio_out.value)
+                assert (v & 1, (v >> 1) & 1) == symbol
+                await FallingEdge(dut.clk)
+        assert int(dut.uio_oe.value) & 3 == 0
+        await send
+        await chip.wait(50)
+
+async def usb_receive_fs(dut, jitter_ns, skew_ns):
+    chip = await setup(dut)
+    dut.uio_in.value = 2
+    await chip.start("usb_rx.s", period=5)
+    for seed, payload in enumerate((b"", b"hello", b"\xff" * 8, bytes(8))):
+        bits = data_packet(0x4B, payload)
+        line = [J] * 5 + encode_packet(bits) + [J] * 10
+        for dp, dm in waveform(line, 5.0, jitter_ns * 0.06, skew_ns * 0.06, seed):
+            dut.uio_in.value = dp | dm << 1
+            await FallingEdge(dut.clk)
+        got, status = [], 0
+        for _ in range(14):
+            _, flags, byte = await chip.spi(4, 0, 0)
+            status |= (flags >> 2) & 3
+            if flags & 2:
+                got.append(byte)
+        assert status == 1 and [(b >> i) & 1 for b in got for i in range(8)] == bits
+
+@cocotb.test()
+async def usb_full_speed_receive(dut):
+    await usb_receive_fs(dut, 0, 0)
+
+@cocotb.test()
+async def usb_full_speed_receive_jitter(dut):
+    await usb_receive_fs(dut, 9, 0)
+
+@cocotb.test()
+async def usb_full_speed_receive_skew(dut):
+    await usb_receive_fs(dut, 0, 16)
+    await usb_receive_fs(dut, 0, -16)

@@ -5,6 +5,7 @@ next: pull
       wait 298
       dir 17, out
       ldx 7
+      wait 144         ; keeps the first SCL low at 4.7 us or more
 bit:  outod 16, msb
       wait 148
       dir 17, in
