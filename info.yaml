@@ -21,6 +21,7 @@ project:
     - "control/command_controller.v"
     - "control/byte_fifo.v"
     - "engine/engine.v"
+    - "engine/engine_channel.v"
     - "engine/pin_interface.v"
     - "engine/program_memory.v"
     - "spi/spi_slave.v"

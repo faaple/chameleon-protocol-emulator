@@ -10,6 +10,7 @@ PROJECT_SOURCES = project.v \
 	control/byte_fifo.v \
     control/command_controller.v \
     engine/engine.v \
+    engine/engine_channel.v \
     engine/pin_interface.v \
     engine/program_memory.v \
     serial/crc_unit.v \

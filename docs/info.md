@@ -9,11 +9,9 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-The Chameleon Protocol Emulator is a hardware design implemented in Verilog.
-It emulates the target communication protocol by processing input signals
-and generating the corresponding output responses.
+A small programmable engine runs 16-bit instructions from a 64-word program memory to drive and sample pins with cycle-exact timing. A host loads programs and exchanges bytes over SPI. `cfg` and `xfer` drive a serial helper (`src/serial`) for NRZI, bit stuffing, CRC and receive timing. 16-byte FIFOs buffer both directions. The host protocol is defined in `src/project.v`, the instruction set in `isa.py`.
 
-A small programmable engine runs 16-bit instructions from a 64-word program memory to drive and sample pins with cycle-exact timing. A host loads programs and exchanges bytes over SPI. The protocol is defined in `src/project.v`, the instruction set in `isa.py`.
+Two engines run independently. SPI commands `05 n` (select engine), `02 m` (run mask) and `06 hi lo` (bit i gives pin 8+i to engine 1) are described in `src/project.v`.
 
 ## How to test
 

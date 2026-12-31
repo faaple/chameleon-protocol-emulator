@@ -261,3 +261,79 @@ async def usb_full_speed_receive_jitter(dut):
 async def usb_full_speed_receive_skew(dut):
     await usb_receive_fs(dut, 0, 16)
     await usb_receive_fs(dut, 0, -16)
+
+
+# ---- two engines ----
+
+def words_of(name, patch=None):
+    words = assemble((PROGRAMS / name).read_text())
+    return [patch.get(w, w) for w in words] if patch else words
+
+async def load(chip, engine, name, patch=None):
+    await chip.spi(5, engine)
+    words = words_of(name, patch)
+    await chip.spi(1, 0, *[b for w in words for b in (w >> 8, w & 255)])
+
+async def pair(dut, name0, name1, owner=0):
+    chip = await setup(dut)
+    await load(chip, 0, name0)
+    await load(chip, 1, name1)
+    await chip.spi(6, owner >> 8, owner & 255)
+    await chip.spi(2, 3)                       # start both on the same clock
+    return chip
+
+async def send(chip, engine, *data):
+    await chip.spi(5, engine)
+    await chip.spi(3, *data)
+
+async def recv(chip, engine):
+    await chip.spi(5, engine)
+    got = []
+    while (b := await chip.read()) is not None:
+        got.append(b)
+    return got
+
+async def wires(dut, fn):
+    """External wiring: fn(uo, pulled_low) -> (ui bits 0..4, uio_in)."""
+    while True:
+        await FallingEdge(dut.clk)
+        low = int(dut.uio_oe.value) & ~int(dut.uio_out.value) & 255
+        ui, uio = fn(int(dut.uo_out.value), low)
+        dut.ui_in.value = (int(dut.ui_in.value) & 0xE0) | ui
+        dut.uio_in.value = uio
+
+@cocotb.test()
+async def two_engines_uart_full_duplex(dut):
+    chip = await pair(dut, "uart_tx.s", "uart_rx.s")
+    cocotb.start_soon(wires(dut, lambda uo, low: (uo & 1, 0)))
+    for byte in (0x00, 0xA5, 0x3C):
+        await send(chip, 0, byte)
+        await chip.wait(6000)
+        assert await recv(chip, 1) == [byte]
+
+@cocotb.test()
+async def two_engines_spi_controller_and_target(dut):
+    chip = await pair(dut, "spi.s", "spi_target.s", owner=0x0008)
+    cocotb.start_soon(wires(dut, lambda uo, low: (
+        (uo >> 3 & 1) | (uo >> 1 & 1) << 1 | (uo & 1) << 2 | (uo >> 2 & 1) << 3, 0)))
+    for request, reply in ((0xC3, 0x96), (0x00, 0xFF), (0x5A, 0x01)):
+        await send(chip, 1, reply)
+        await chip.wait(20)
+        await send(chip, 0, request)
+        await chip.wait(300)
+        assert await recv(chip, 0) == [reply]
+        assert await recv(chip, 1) == [request]
+
+@cocotb.test()
+async def two_engines_i2c_controller_and_target(dut):
+    chip = await pair(dut, "i2c_probe.s", "i2c_target.s", owner=0x0C00)
+    def bus(uo, low):
+        sda, scl = int(not low & 0b0101), int(not low & 0b1010)
+        return 1, sda | scl << 1 | sda << 2 | scl << 3
+    cocotb.start_soon(wires(dut, bus))
+    for address in (0xA0, 0x3D):
+        await send(chip, 0, address)
+        await chip.wait(9000)
+        result = await recv(chip, 0)
+        assert len(result) == 1 and result[0] & 1 == 0, result   # ACK
+        assert await recv(chip, 1) == [address]
