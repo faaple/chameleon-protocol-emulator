@@ -1,6 +1,7 @@
 """Cycle-accurate reference model: one call to step() is one clock."""
-from dataclasses import dataclass
-from isa import decode
+from dataclasses import dataclass, field
+from isa import decode, CONDS, CFG
+from serial_unit import Serial
 
 @dataclass
 class State:
@@ -14,6 +15,7 @@ class State:
     waiting: int = 0      # cycles already spent in WAIT
     sync1: int = 0        # two-flop input synchroniser
     sync2: int = 0
+    ser: Serial = field(default_factory=Serial)
 
 def _put(v, pin, bit):
     return v | (1 << pin) if bit else v & ~(1 << pin)
@@ -23,6 +25,7 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
     Returns (tx_taken, rx_byte_or_None)."""
     seen = s.sync2
     s.sync2, s.sync1 = s.sync1, pins_in
+    s.ser.tick(seen)
     if s.delay:
         s.delay -= 1
         return False, None
@@ -66,5 +69,19 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
             s.x, nxt = s.x - 1, i.imm
     elif i.op == "jmp":
         nxt = i.imm
-    s.pc, s.delay = nxt, i.delay
+    elif i.op == "jpin":
+        if (seen >> i.pin) & 1 == i.flag:
+            nxt = i.delay
+    elif i.op == "jcond":
+        value = {"txe": tx is None, "eop": s.ser.eop, "crcok": s.ser.crc_ok(),
+                 "isr0": s.isr & 1, "isr1": (s.isr >> 1) & 1,
+                 "err": s.ser.error}[CONDS[i.pin]]
+        if int(value) == i.flag:
+            nxt = i.delay
+    elif i.op == "cfg":
+        s.ser.configure(CFG[i.imm >> 8], i.imm & 0xFF)
+    elif i.op == "xfer":
+        if not s.ser.xfer(s, i.imm):
+            return False, None
+    s.pc, s.delay = nxt, 0 if i.op in ("jpin", "jcond") else i.delay
     return taken, pushed

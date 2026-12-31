@@ -1,6 +1,6 @@
 """Two-pass assembler.  Usage: python asm.py prog.s  (prints hex words)"""
 import re, sys
-from isa import Instr, IMM_OPS, encode
+from isa import Instr, IMM_OPS, CONDS, CFG, encode
 
 FLAGS = {"set": {"0": 0, "1": 1}, "waitp": {"0": 0, "1": 1},
          "dir": {"in": 0, "out": 1}, "out": {"lsb": 0, "msb": 1},
@@ -25,6 +25,30 @@ def assemble(src):
             if m:
                 delay, text = int(m[1]), text[:m.start()]
             op, *args = text.replace(",", " ").split()
+            if op in ("jpin", "jcond"):
+                what, level, target = args
+                sel = CONDS.index(what) if op == "jcond" else int(what)
+                words.append(encode(Instr(op, sel, int(level), labels[target])))
+                continue
+            if op == "cfg":
+                reg, val = args
+                if not 0 <= int(val) < 256:
+                    raise ValueError("cfg value must be 0..255")
+                words.append(encode(Instr(op, imm=CFG.index(reg) << 8 | int(val))))
+                continue
+            if op == "xfer":
+                way, what, *extra = args
+                imm = (way == "rx") << 11
+                if way not in ("tx", "rx") or extra not in ([], ["crc"]):
+                    raise ValueError("bad xfer")
+                if what in ("crc", "eop", "sync"):
+                    imm |= {"crc": 32, "eop": 64, "sync": 64}[what]
+                else:
+                    if not 1 <= int(what) <= 8:
+                        raise ValueError("xfer length must be 1..8")
+                    imm |= int(what) | 16 * bool(extra)
+                words.append(encode(Instr(op, imm=imm)))
+                continue
             want = 1 if op in IMM_OPS else 2 if op in FLAGS else 0
             if len(args) != want:
                 raise ValueError(f"{op} takes {want} operand(s)")
