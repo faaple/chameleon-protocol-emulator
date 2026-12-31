@@ -20,7 +20,12 @@ module engine (
     output wire        tx_take,
     output wire [7:0]  rx_data,
     output wire        rx_valid,
-    input  wire        rx_ready
+    input  wire        rx_ready,
+
+    // Serial helper reporting.
+    output wire        status_we,
+    output wire [7:0]  status_data,
+    output wire        underrun
 );
     localparam SET   = 4'd0,
                DIR   = 4'd1,
@@ -33,7 +38,11 @@ module engine (
                WAIT  = 4'd8,
                LDX   = 4'd9,
                DJNZ  = 4'd10,
-               JMP   = 4'd11;
+               JMP   = 4'd11,
+               JPIN  = 4'd12,
+               JCOND = 4'd13,
+               CFG   = 4'd14,
+               XFER  = 4'd15;
 
     reg [5:0]  pc, delay;
     reg [11:0] x, waited;
@@ -44,7 +53,7 @@ module engine (
     wire [11:0] imm  = ir[11:0];
     wire [4:0]  pin  = ir[11:7];
     wire        flag = ir[6];
-    wire [3:0]  idx  = pin - 5'd8;
+    wire [3:0]  idx  = 4'(pin - 5'd8);
 
     wire level;
     wire obit = flag ? osr[7] : osr[0];
@@ -60,7 +69,42 @@ module engine (
             PULL:  stall = !tx_valid;
             PUSH:  stall = !rx_ready;
             WAIT:  stall = (waited < imm);
+            XFER:  stall = !xfer_done;
             default: stall = 1'b0;
+        endcase
+    end
+
+    // Serial helper (cfg / xfer).
+    wire        xfer_done, osr_shift, isr_load, eop, error, crc_ok;
+    wire [7:0]  isr_value;
+    wire [23:0] pins_sync, serial_mask, serial_value;
+    wire        serial_drive, serial_release;
+
+    serial_unit u_serial_unit (
+        .clk(clk), .rst_n(rst_n), .pins(pins_sync),
+        .cfg_exec(run_cycle && op == CFG),
+        .xfer_exec(run_cycle && op == XFER),
+        .imm(imm), .data_bit(osr[0]),
+        .xfer_done(xfer_done), .osr_shift(osr_shift),
+        .isr_load(isr_load), .isr_value(isr_value),
+        .eop(eop), .error(error), .crc_ok(crc_ok), .underrun(underrun),
+        .status_we(status_we), .status_data(status_data),
+        .pin_mask(serial_mask), .pin_drive(serial_drive),
+        .pin_release(serial_release), .pin_value(serial_value)
+    );
+
+    // jcond selects one of these with the pin field.
+    reg cond_known, cond;
+    always @* begin
+        cond_known = 1'b1;
+        case (pin)
+            5'd0: cond = !tx_valid;   // txe
+            5'd1: cond = eop;
+            5'd2: cond = crc_ok;
+            5'd3: cond = isr[0];
+            5'd4: cond = isr[1];
+            5'd5: cond = error;
+            default: begin cond = 1'b0; cond_known = 1'b0; end
         endcase
     end
 
@@ -92,6 +136,11 @@ module engine (
         .out_value  (pin_out_value),
         .oe_value   (pin_oe_value),
         .pin_level  (level),
+        .pins_sync  (pins_sync),
+        .serial_drive   (serial_drive),
+        .serial_release (serial_release),
+        .serial_mask    (serial_mask[23:8]),
+        .serial_value   (serial_value[23:8]),
         .pin_out    (pin_out),
         .pin_oe     (pin_oe)
     );
@@ -113,6 +162,8 @@ module engine (
         end else if (stall) begin
             if (op == WAIT)
                 waited <= waited + 1'b1;
+            if (osr_shift)                    // xfer tx in progress
+                osr <= {1'b0, osr[7:1]};
         end else begin
             pc    <= pc + 1'b1;
             delay <= has_delay ? ir[5:0] : 6'd0;
@@ -143,6 +194,21 @@ module engine (
 
                 JMP:
                     pc <= imm[5:0];
+
+                JPIN:
+                    if (level == flag)
+                        pc <= ir[5:0];
+
+                JCOND:
+                    if (cond_known && cond == flag)
+                        pc <= ir[5:0];
+
+                XFER: begin
+                    if (osr_shift)
+                        osr <= {1'b0, osr[7:1]};
+                    if (isr_load)
+                        isr <= isr_value;
+                end
 
                 default: ;
             endcase

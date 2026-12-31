@@ -13,35 +13,57 @@ module command_controller (
     output reg  [15:0] prog_data,
     output reg        engine_run,
 
-    output reg  [7:0] tx_data,
-    output reg        tx_valid,
+    output wire [7:0] tx_data,
+    output wire       tx_valid,
     input  wire       tx_take,
 
     input  wire [7:0] rx_data,
     input  wire       rx_valid,
     output wire       rx_ready,
 
+    input  wire       status_we,
+    input  wire [7:0] status_data,
+    input  wire       underrun,
+
     output wire       shout_load,
     output wire [7:0] shout_data
 );
     reg [1:0] nbyte;
-    reg [7:0] cmd, hi, rx_reg;
+    reg [7:0] cmd, hi;
     reg [5:0] addr;
-    reg       phase, rx_full, had_rx;
+    reg       phase, had_rx;
+    reg [1:0] pkt_status;           // last "cfg status", cleared when read
 
-    // The SPI shifter loads status after command 04, then the saved RX byte
-    // after the following byte. These are combinational indications so the
-    // SPI shifter and command state update on the same clock edge.
+    wire [7:0] rx_head;
+    wire       rx_avail, rx_full, tx_full;
+    wire       data_byte = selected && byte_done && nbyte != 0;
+
+    // 03 d0 d1 ...: the bytes appear to the engine when CS rises.
+    byte_fifo u_tx_fifo (
+        .clk(clk), .rst_n(rst_n),
+        .push(data_byte && cmd == 8'h03), .push_data(byte_in),
+        .commit(!selected), .pop(tx_take),
+        .head(tx_data), .valid(tx_valid), .full(tx_full)
+    );
+
+    byte_fifo u_rx_fifo (
+        .clk(clk), .rst_n(rst_n),
+        .push(rx_valid), .push_data(rx_data),
+        .commit(1'b1), .pop(data_byte && cmd == 8'h04 && nbyte == 2 && had_rx),
+        .head(rx_head), .valid(rx_avail), .full(rx_full)
+    );
+
     assign rx_ready = !rx_full;
 
+    // Status byte: {0, underrun, pkt_status[1:0], rx_waiting, tx_space}
     assign shout_load =
         selected && byte_done &&
         ((nbyte == 0 && byte_in == 8'h04) ||
          (nbyte == 1 && cmd == 8'h04));
 
     assign shout_data =
-        (nbyte == 0) ? {6'b0, rx_full, !tx_valid} :
-        (had_rx ? rx_reg : 8'h00);
+        (nbyte == 0) ? {3'b0, underrun, pkt_status, rx_avail, !tx_full} :
+        (had_rx ? rx_head : 8'h00);
 
     always @(posedge clk) begin
         prog_we <= 1'b0;
@@ -50,25 +72,14 @@ module command_controller (
             nbyte     <= 0;
             cmd       <= 0;
             hi        <= 0;
-            rx_reg    <= 0;
             addr      <= 0;
             phase     <= 0;
             engine_run<= 0;
-            tx_data   <= 0;
-            tx_valid  <= 0;
-            rx_full   <= 0;
             had_rx    <= 0;
+            pkt_status <= 0;
             prog_addr <= 0;
             prog_data <= 0;
         end else begin
-            if (tx_take)
-                tx_valid <= 1'b0;
-
-            if (rx_valid) begin
-                rx_reg  <= rx_data;
-                rx_full <= 1'b1;
-            end
-
             if (!selected) begin
                 nbyte <= 0;
                 phase <= 0;
@@ -78,8 +89,10 @@ module command_controller (
 
                 if (nbyte == 0) begin
                     cmd <= byte_in;
-                    if (byte_in == 8'h04)
-                        had_rx <= rx_full;
+                    if (byte_in == 8'h04) begin
+                        had_rx     <= rx_avail;
+                        pkt_status <= 0;
+                    end
                 end else begin
                     case (cmd)
                         8'h01: begin
@@ -101,20 +114,13 @@ module command_controller (
                             if (nbyte == 1)
                                 engine_run <= byte_in[0];
 
-                        8'h03:
-                            if (nbyte == 1 && !tx_valid) begin
-                                tx_data  <= byte_in;
-                                tx_valid <= 1'b1;
-                            end
-
-                        8'h04:
-                            if (nbyte == 2 && had_rx)
-                                rx_full <= 1'b0;
-
                         default: ;
                     endcase
                 end
             end
+
+            if (status_we)          // after the read-clear, so none is lost
+                pkt_status <= status_data[1:0];
         end
     end
 endmodule

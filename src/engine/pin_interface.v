@@ -13,7 +13,14 @@ module pin_interface (
     input  wire        out_value,
     input  wire        oe_value,
 
+    // Serial helper drives a pair of pins (bits 23..8).
+    input  wire        serial_drive,
+    input  wire        serial_release,
+    input  wire [15:0] serial_mask,
+    input  wire [15:0] serial_value,
+
     output wire        pin_level,
+    output wire [23:0] pins_sync,
     output reg  [15:0] pin_out,
     output reg  [15:0] pin_oe
 );
@@ -31,6 +38,7 @@ module pin_interface (
     end
 
     assign pin_level = sync2[pin_select];
+    assign pins_sync = sync2;
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -42,6 +50,14 @@ module pin_interface (
 
             if (write_oe)
                 pin_oe[pin_index] <= oe_value;
+
+            if (serial_drive) begin
+                pin_out <= (pin_out & ~serial_mask) | (serial_value & serial_mask);
+                pin_oe  <= pin_oe | serial_mask;
+            end
+
+            if (serial_release)
+                pin_oe <= pin_oe & ~serial_mask;
         end
     end
 endmodule

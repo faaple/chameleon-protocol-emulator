@@ -8,8 +8,9 @@
 // First byte of each CS-low frame is the command:
 //   01 addr {hi lo}...  load program (only while stopped)
 //   02 ctrl             bit 0: 1 = run, 0 = hold engine in reset
-//   03 data             give one byte to PULL (dropped if one is waiting)
-//   04 xx xx            MISO: byte 2 = {0, rx_full, tx_free}, byte 3 = rx byte
+//   03 d0 [d1 ...]      queue bytes for PULL (16-byte FIFO, visible at CS rise)
+//   04 xx xx            MISO: byte 2 = status, byte 3 = next received byte
+//                       status = {0, underrun, pkt[1:0], rx_waiting, tx_space}
 
 `default_nettype none
 
@@ -39,6 +40,8 @@ module tt_um_faaple_chameleon (
     wire [7:0] rx_data;
     wire       rx_valid, rx_ready;
     wire [15:0] pin_out, pin_oe;
+    wire        status_we, underrun;
+    wire [7:0]  status_data;
 
     spi_slave u_spi_slave (
         .clk        (clk),
@@ -72,6 +75,9 @@ module tt_um_faaple_chameleon (
         .rx_data    (rx_data),
         .rx_valid   (rx_valid),
         .rx_ready   (rx_ready),
+        .status_we  (status_we),
+        .status_data(status_data),
+        .underrun   (underrun),
         .shout_load (shout_load),
         .shout_data (shout_data)
     );
@@ -90,7 +96,10 @@ module tt_um_faaple_chameleon (
         .tx_take   (tx_take),
         .rx_data   (rx_data),
         .rx_valid  (rx_valid),
-        .rx_ready  (rx_ready)
+        .rx_ready  (rx_ready),
+        .status_we   (status_we),
+        .status_data (status_data),
+        .underrun    (underrun)
     );
 
     assign uo_out  = {miso, pin_out[6:0]};

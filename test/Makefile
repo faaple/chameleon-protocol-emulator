@@ -7,10 +7,15 @@ FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES = project.v \
-	control/command_controller.v \
+	control/byte_fifo.v \
+    control/command_controller.v \
     engine/engine.v \
     engine/pin_interface.v \
     engine/program_memory.v \
+    serial/crc_unit.v \
+    serial/rx_deserializer.v \
+    serial/tx_serializer.v \
+    serial/serial_unit.v \
     spi/spi_slave.v
 export PYTHONPATH := $(PWD)/..:$(PYTHONPATH)
 

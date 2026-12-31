@@ -1,12 +1,10 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
-# SPDX-License-Identifier: Apache-2.0
-
+"""Chip-level test: uses only the Tiny Tapeout pins (also works gate level)."""
+from pathlib import Path
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
-from cocotb.triggers import FallingEdge
-from pathlib import Path
+from cocotb.triggers import ClockCycles, FallingEdge
 from asm import assemble
+from test_usb import J, data_packet, encode_packet
 
 PROGRAMS = Path(__file__).resolve().parent.parent / "programs"
 
@@ -113,3 +111,36 @@ async def spi_loopback(dut):
         await chip.wait(200)
         assert await chip.read() == byte
     task.cancel()
+
+@cocotb.test()
+async def usb_transmit(dut):
+    chip = await setup(dut)
+    await chip.start("usb_tx.s")
+    payload = b"\x00\xff\x5a"
+    await chip.spi(3, 0x80, 0xC3, *payload)
+    want = encode_packet(data_packet(0xC3, payload))
+    while not int(dut.uio_oe.value) & 1:
+        await FallingEdge(dut.clk)
+    await chip.wait(20)
+    for symbol in want:
+        v = int(dut.uio_out.value)
+        assert (v & 1, (v >> 1) & 1) == symbol
+        await chip.wait(40)
+    assert int(dut.uio_oe.value) & 3 == 0
+
+@cocotb.test()
+async def usb_receive(dut):
+    chip = await setup(dut)
+    dut.uio_in.value = 2                        # J: D- high
+    await chip.start("usb_rx.s")
+    bits = data_packet(0x4B, b"hello")
+    for dp, dm in [J] * 4 + encode_packet(bits) + [J] * 4:
+        dut.uio_in.value = dp | dm << 1
+        await chip.wait(40)
+    got, status = [], 0
+    for _ in range(12):
+        _, flags, byte = await chip.spi(4, 0, 0)
+        status |= (flags >> 2) & 3
+        if flags & 2:
+            got.append(byte)
+    assert status == 1 and [(b >> i) & 1 for b in got for i in range(8)] == bits

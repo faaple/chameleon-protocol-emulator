@@ -19,10 +19,15 @@ project:
   source_files:
     - "project.v"
     - "control/command_controller.v"
+    - "control/byte_fifo.v"
     - "engine/engine.v"
     - "engine/pin_interface.v"
     - "engine/program_memory.v"
     - "spi/spi_slave.v"
+    - "serial/serial_unit.v"
+    - "serial/tx_serializer.v"
+    - "serial/rx_deserializer.v"
+    - "serial/crc_unit.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).

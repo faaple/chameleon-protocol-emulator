@@ -14,6 +14,7 @@ class Serial:
         # transmit
         self.timer, self.late, self.sending, self.underrun = 0, 0, False, False
         self.level, self.ones, self.n, self.tail = 0, 0, 0, 0
+        self.rx_ones = 0
         # receive
         self.rx = "off"           # off, hunt, data
         self.phase, self.prev_line, self.prev_bit = 0, 0, 0
@@ -24,7 +25,7 @@ class Serial:
         if reg == "mode":
             self.nrzi, self.stuff = bool(val & 1), bool(val & 2)
         elif reg == "pins":
-            self.base = val
+            self.base = val & 31
         elif reg == "period":
             self.period = val
         elif reg == "crc":
@@ -61,7 +62,7 @@ class Serial:
             self.level, self.ones, self.sending, self.late = 0, 0, True, 0
         self.level = self.level ^ (not bit) if self.nrzi else bit
         self._drive(s, int(self.level), int(not self.level))
-        self.ones = self.ones + 1 if bit else 0
+        self.ones = min(self.ones + 1, 7) if bit else 0
 
     def xfer(self, s, imm):
         """Returns True when the instruction has finished."""
@@ -84,6 +85,8 @@ class Serial:
                 return True
             return False
         if imm & 32:                             # send inverted CRC
+            if not self.kind:
+                return True
             width = CRCS[self.kind][0]
             self._send(s, ((self.crc >> self.n) & 1) ^ 1)
         else:
@@ -116,7 +119,7 @@ class Serial:
         if dp != self.prev_line:                 # resynchronise on every edge
             self.prev_line, self.phase = dp, 0
         else:
-            self.phase = (self.phase + 1) % self.period
+            self.phase = 0 if self.phase + 1 >= self.period else self.phase + 1
         if self.phase != self.period // 2:
             return
         if not dp and not dm:                    # SE0
@@ -128,14 +131,14 @@ class Serial:
         self.prev_bit = dp
         if self.rx == "hunt":
             if bit and self.zeros >= 3:
-                self.rx, self.ones, self.shift, self.count = "data", 1, 0, 0
+                self.rx, self.rx_ones, self.shift, self.count = "data", 1, 0, 0
             self.zeros = 0 if bit else self.zeros + 1
             return
-        if self.stuff and self.ones == 6:        # drop the stuffed zero
+        if self.stuff and self.rx_ones == 6:     # drop the stuffed zero
             self.error |= bit == 1
-            self.ones = 0
+            self.rx_ones = 0
             return
-        self.ones = self.ones + 1 if bit else 0
+        self.rx_ones = min(self.rx_ones + 1, 7) if bit else 0
         self._feed(bit)
         self.shift = (self.shift >> 1) | (bit << 7)
         self.count += 1
