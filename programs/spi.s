@@ -1,5 +1,7 @@
 ; SPI controller, mode 0. MISO=0  MOSI=8  SCK=9  CS=10
       set 9, 0
+      set 10, 1
+      set 8, 0
 next: pull
       set 10, 0
       ldx 7
