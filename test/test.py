@@ -5,7 +5,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 import zlib
 from asm import assemble
-from hostlib import PREAMBLE, can_bytes, udp_frame
+from hostlib import (PREAMBLE, can_bytes, can_request, can_stuffed,
+                     udp_frame)
 from line_noise import waveform
 from test_usb import J, data_packet, encode_packet
 
@@ -488,3 +489,74 @@ async def ethernet_link_pulse(dut):
             highs.append(run)
             run = 0
     assert highs and all(h == 6 for h in highs), highs       # 100 ns
+
+
+# ---- programmable CRC and bit stuffing ----
+
+async def sample_bits(chip, count, period):
+    while chip.out(0):
+        await FallingEdge(chip.dut.clk)
+    await chip.wait(period // 2)
+    got = []
+    for _ in range(count):
+        got.append(chip.out(0))
+        await chip.wait(period)
+    return got
+
+def msb_bits(data):
+    return [(b >> i) & 1 for b in data for i in range(7, -1, -1)]
+
+async def can_bus(chip, count, ack_at):
+    """Sample TXD from SOF; a fake receiver drives RXD low in bit ack_at."""
+    while chip.out(0):
+        await FallingEdge(chip.dut.clk)
+    got = []
+    for n in range(count):
+        if ack_at is not None:
+            chip.pin(0, n != ack_at)
+        await chip.wait(60)                        # mid-bit
+        got.append(chip.out(0))
+        await chip.wait(60)
+    return got
+
+@cocotb.test()
+async def can_transmit_hardware_stuffing_and_crc(dut):
+    chip = await setup(dut)
+    await chip.start("can_tx.s")
+    for ident, data, acked in ((0x000, b"", True), (0x7FF, b"\xff" * 8, False),
+                               (0x123, b"\x00\x00\xff", True)):
+        want = msb_bits(can_bytes(ident, data))
+        slot = len(can_stuffed(ident, data)) + 1   # after the CRC delimiter
+        task = cocotb.start_soon(
+            can_bus(chip, len(want), slot if acked else None))
+        await chip.spi(3, *can_request(ident, data))
+        assert await task == want
+        await chip.wait(3000)
+        _, status, _ = await chip.spi(4, 0, 0)
+        assert (status >> 2) & 3 == (1 if acked else 2), status
+
+@cocotb.test()
+async def programmed_crc8(dut):
+    chip = await setup(dut)
+    await chip.start("crc8_demo.s")
+    data = b"\x10123456789"                      # first bit 0 marks the start
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x8C if crc & 1 else crc >> 1
+    want = [(b >> i) & 1 for b in data + bytes([crc]) for i in range(8)]
+
+    async def capture():
+        while chip.out(0):
+            await FallingEdge(dut.clk)
+        await chip.wait(20)
+        got = []
+        for _ in want:
+            got.append(chip.out(0))
+            await chip.wait(40)
+        return got
+
+    task = cocotb.start_soon(capture())
+    await chip.spi(3, *data)
+    assert await task == want

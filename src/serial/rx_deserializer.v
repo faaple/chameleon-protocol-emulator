@@ -6,6 +6,8 @@ module rx_deserializer (
     input  wire       rst_n,
     input  wire       nrzi,
     input  wire       stuff,
+    input  wire [3:0] stuff_len,
+    input  wire       stuff_both,
     input  wire [7:0] period,
     input  wire       dp,
     input  wire       dm,
@@ -23,18 +25,21 @@ module rx_deserializer (
 
     reg [1:0] state, state_now;
     reg [7:0] phase, shreg, byte_reg;
-    reg [2:0] ones, count;
+    reg [3:0] run;
+    reg [2:0] count;
+    reg       last_bit, last_now;
     reg [1:0] zeros;
     reg       prev_line, prev_bit, valid, eop, error;
 
     reg [7:0] phase_now, shreg_now;
-    reg [2:0] ones_now, count_now;
+    reg [3:0] run_now;
+    reg [2:0] count_now;
     reg [1:0] zeros_now;
     reg       prev_line_now, prev_bit_now, valid_now, bit_value;
 
     always @* begin
         state_now = state; phase_now = phase; shreg_now = shreg;
-        byte_now = byte_reg; ones_now = ones; count_now = count;
+        byte_now = byte_reg; run_now = run; count_now = count; last_now = last_bit;
         zeros_now = zeros; prev_line_now = prev_line;
         prev_bit_now = prev_bit; valid_now = valid; eop_now = eop;
         error_now = error; crc_feed = 0; crc_bit = 0; bit_value = 0;
@@ -57,17 +62,22 @@ module rx_deserializer (
                     prev_bit_now = dp;
                     if (state == HUNT) begin
                         if (bit_value && zeros == 2'd3) begin
-                            state_now = DATA; ones_now = 3'd1;
+                            state_now = DATA; run_now = 4'd1; last_now = 1'b1;
                             shreg_now = 0; count_now = 0;
                         end
                         zeros_now = bit_value ? 2'd0 :
                                     (zeros == 2'd3 ? 2'd3 : zeros + 2'd1);
-                    end else if (stuff && ones == 3'd6) begin
-                        error_now = error || bit_value;
-                        ones_now = 0;
+                    end else if (stuff && run == stuff_len) begin
+                        error_now = error || (bit_value !=
+                                    (stuff_both ? !last_bit : 1'b0));
+                        run_now = stuff_both ? 4'd1 : 4'd0;
+                        last_now = bit_value;
                     end else begin
-                        ones_now = !bit_value ? 3'd0 :
-                                   (ones == 3'd7 ? 3'd7 : ones + 3'd1);
+                        if (stuff_both ? (bit_value == last_bit) : bit_value)
+                            run_now = run == 4'd15 ? 4'd15 : run + 4'd1;
+                        else
+                            run_now = stuff_both ? 4'd1 : 4'd0;
+                        last_now = bit_value;
                         crc_feed = 1; crc_bit = bit_value;
                         shreg_now = {bit_value, shreg[7:1]};
                         count_now = count + 3'd1;
@@ -89,11 +99,11 @@ module rx_deserializer (
     always @(posedge clk) begin
         if (!rst_n) begin
             state <= OFF; phase <= 0; shreg <= 0; byte_reg <= 0;
-            ones <= 0; count <= 0; zeros <= 0; prev_line <= 0;
+            run <= 0; last_bit <= 0; count <= 0; zeros <= 0; prev_line <= 0;
             prev_bit <= 0; valid <= 0; eop <= 0; error <= 0;
         end else begin
             state <= state_now; phase <= phase_now; shreg <= shreg_now;
-            byte_reg <= byte_now; ones <= ones_now; count <= count_now;
+            byte_reg <= byte_now; run <= run_now; last_bit <= last_now; count <= count_now;
             zeros <= zeros_now; prev_line <= prev_line_now;
             prev_bit <= prev_bit_now; valid <= take ? 1'b0 : valid_now;
             eop <= eop_now; error <= error_now;

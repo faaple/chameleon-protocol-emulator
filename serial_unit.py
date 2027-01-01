@@ -5,6 +5,8 @@ D+ is the 'pins' setting, D- is the next pin. Low-speed USB: J = (0,1).
 CRCS = {0: None, 1: (5, 0x14, 0x06), 2: (16, 0xA001, 0xB001),
         3: (32, 0xEDB88320, 0xDEBB20E3)}  # width, poly, residue
 
+CFG_CUSTOM = 4                       # "cfg crc 4" selects the programmed CRC
+
 def crc_bit(crc, bit, poly):
     return (crc >> 1) ^ poly if (crc ^ bit) & 1 else crc >> 1
 
@@ -15,8 +17,10 @@ class Serial:
         self.manch, self.mid, self.mid_bit = False, False, 0
         # transmit
         self.timer, self.late, self.sending, self.underrun = 0, 0, False, False
-        self.level, self.ones, self.n, self.tail = 0, 0, 0, 0
-        self.rx_ones = 0
+        self.level, self.n, self.tail = 0, 0, 0
+        self.run, self.last, self.rx_run, self.rx_last = 0, 0, 0, 0
+        self.stuff_len, self.stuff_both = 6, False
+        self.user_poly, self.user_residue, self.format = 0, 0, 0
         # receive
         self.rx = "off"           # off, hunt, data
         self.phase, self.prev_line, self.prev_bit = 0, 0, 0
@@ -31,17 +35,39 @@ class Serial:
         elif reg == "period":
             self.period = val
         elif reg == "crc":
-            self.kind = val
-            self.crc = (1 << CRCS[val][0]) - 1 if val else 0
+            self.kind = val & 7
+            width = self.width()
+            ones = self.kind != CFG_CUSTOM or self.format & 64
+            self.crc = ((1 << width) - 1) & 0xFFFFFFFF if width and ones else 0
+        elif reg.startswith("poly") or reg.startswith("res"):
+            name = "user_poly" if reg.startswith("poly") else "user_residue"
+            shift = 8 * int(reg[-1])
+            old = getattr(self, name) & ~(0xFF << shift)
+            setattr(self, name, old | val << shift)
+        elif reg == "crcfmt":
+            self.format = val
+        elif reg == "stuff":
+            self.stuff_len, self.stuff_both = val & 15, bool(val & 16)
         else:
             self.status.append(val)
 
+    def width(self):
+        if self.kind == CFG_CUSTOM:
+            return self.format & 63
+        return CRCS[self.kind][0] if self.kind in CRCS and self.kind else 0
+
+    def _poly(self):
+        return self.user_poly if self.kind == CFG_CUSTOM else CRCS[self.kind][1]
+
     def crc_ok(self):
-        return bool(self.kind) and self.crc == CRCS[self.kind][2]
+        if not self.kind:
+            return False
+        want = self.user_residue if self.kind == CFG_CUSTOM else CRCS[self.kind][2]
+        return self.crc == want
 
     def _feed(self, bit):
         if self.kind:
-            self.crc = crc_bit(self.crc, bit, CRCS[self.kind][1])
+            self.crc = crc_bit(self.crc, bit, self._poly())
 
     def tick(self, pins, s):
         if self.timer:
@@ -67,14 +93,20 @@ class Serial:
 
     def _send(self, s, bit):
         if not self.sending:
-            self.level, self.ones, self.sending, self.late = 0, 0, True, 0
+            self.level, self.run, self.sending, self.late = 0, 0, True, 0
         self.level = self.level ^ (not bit) if self.nrzi else bit
         if self.manch:
             self._drive(s, int(not bit), int(bool(bit)))
             self.mid, self.mid_bit = True, int(bool(bit))
         else:
             self._drive(s, int(self.level), int(not self.level))
-        self.ones = min(self.ones + 1, 7) if bit else 0
+        self.run = self._next_run(self.run, self.last, bit)
+        self.last = int(bool(bit))
+
+    def _next_run(self, run, last, bit):
+        if self.stuff_both:
+            return min(run + 1, 15) if run and bit == last else 1
+        return min(run + 1, 15) if bit else 0
 
     def xfer(self, s, imm):
         """Returns True when the instruction has finished."""
@@ -82,16 +114,19 @@ class Serial:
             return self._xfer_rx(s, imm)
         if self.timer:
             return False
-        if self.stuff and self.ones == 6:        # inserted zero comes first
-            self._send(s, 0)
+        if self.stuff and self.run == self.stuff_len:   # stuffed bit first
+            self._send(s, 1 - self.last if self.stuff_both else 0)
             return False
         if imm & 64:                             # EOP: SE0, SE0, J, release
+            if not self.nrzi and not self.manch:     # NRZ: just end
+                self.sending, self.run = False, 0
+                return True
             self.tail += 1
             if self.manch:
                 self._drive(s, int(self.tail < 4), 0)
                 if self.tail < 4:
                     return False
-                self.tail, self.sending, self.ones = 0, False, 0
+                self.tail, self.sending, self.run = 0, False, 0
                 return True
             if self.tail <= 2:
                 self._drive(s, 0, 0)
@@ -99,17 +134,23 @@ class Serial:
                 self._drive(s, 0, 1)
             else:
                 s.oe &= ~(3 << self.base)
-                self.tail, self.sending, self.ones = 0, False, 0
+                self.tail, self.sending, self.run = 0, False, 0
                 return True
             return False
-        if imm & 32:                             # send inverted CRC
-            if not self.kind:
+        if imm & 32:                             # send the CRC
+            width = self.width()
+            if not width:
                 return True
-            width = CRCS[self.kind][0]
-            self._send(s, ((self.crc >> self.n) & 1) ^ 1)
+            inv = self.format >> 7 if self.kind == CFG_CUSTOM else 1
+            self._send(s, ((self.crc >> self.n) & 1) ^ inv)
         else:
             width = imm & 15
-            bit, s.osr = s.osr & 1, s.osr >> 1
+            if imm & 256:                        # send ones, osr untouched
+                bit = 1
+            elif imm & 128:                      # MSB first
+                bit, s.osr = s.osr >> 7, (s.osr << 1) & 0xFF
+            else:
+                bit, s.osr = s.osr & 1, s.osr >> 1
             self._send(s, bit)
             if imm & 16:
                 self._feed(bit)
@@ -149,14 +190,16 @@ class Serial:
         self.prev_bit = dp
         if self.rx == "hunt":
             if bit and self.zeros >= 3:
-                self.rx, self.rx_ones, self.shift, self.count = "data", 1, 0, 0
+                self.rx, self.rx_run, self.rx_last = "data", 1, 1
+                self.shift, self.count = 0, 0
             self.zeros = 0 if bit else self.zeros + 1
             return
-        if self.stuff and self.rx_ones == 6:     # drop the stuffed zero
-            self.error |= bit == 1
-            self.rx_ones = 0
+        if self.stuff and self.rx_run == self.stuff_len:  # drop stuffed bit
+            self.error |= bit != (1 - self.rx_last if self.stuff_both else 0)
+            self.rx_run, self.rx_last = int(self.stuff_both), bit
             return
-        self.rx_ones = min(self.rx_ones + 1, 7) if bit else 0
+        self.rx_run = self._next_run(self.rx_run, self.rx_last, bit)
+        self.rx_last = bit
         self._feed(bit)
         self.shift = (self.shift >> 1) | (bit << 7)
         self.count += 1

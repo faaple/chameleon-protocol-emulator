@@ -32,21 +32,22 @@ def assemble(src):
                 continue
             if op == "cfg":
                 reg, val = args
-                if not 0 <= int(val) < 256:
+                if not 0 <= int(val, 0) < 256:
                     raise ValueError("cfg value must be 0..255")
-                words.append(encode(Instr(op, imm=CFG.index(reg) << 8 | int(val))))
+                words.append(encode(Instr(op, imm=CFG.index(reg) << 8 | int(val, 0))))
                 continue
             if op == "xfer":
                 way, what, *extra = args
                 imm = (way == "rx") << 11
-                if way not in ("tx", "rx") or extra not in ([], ["crc"]):
+                if way not in ("tx", "rx") or any(e not in ("crc", "msb", "one") for e in extra):
                     raise ValueError("bad xfer")
                 if what in ("crc", "eop", "sync"):
                     imm |= {"crc": 32, "eop": 64, "sync": 64}[what]
                 else:
                     if not 1 <= int(what) <= 8:
                         raise ValueError("xfer length must be 1..8")
-                    imm |= int(what) | 16 * bool(extra)
+                    imm |= (int(what) | 16 * ("crc" in extra) | 128 * ("msb" in extra)
+                            | 256 * ("one" in extra))
                 words.append(encode(Instr(op, imm=imm)))
                 continue
             want = 1 if op in IMM_OPS else 2 if op in FLAGS else 0

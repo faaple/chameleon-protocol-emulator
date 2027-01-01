@@ -9,10 +9,11 @@ from dataclasses import dataclass
 
 OPS = ["set", "dir", "out", "outod", "in", "waitp",
        "pull", "push", "wait", "ldx", "djnz", "jmp",
-       "jpin", "jcond", "cfg", "xfer"]   # 12-15: model only so far
+       "jpin", "jcond", "cfg", "xfer"]
 IMM_OPS = {"wait", "ldx", "djnz", "jmp", "cfg", "xfer"}
 CONDS = ["txe", "eop", "crcok", "isr0", "isr1", "err"]
-CFG = ["mode", "pins", "period", "crc", "status"]
+CFG = ["mode", "pins", "period", "crc", "status", "poly0", "poly1", "poly2",
+       "poly3", "crcfmt", "stuff", "res0", "res1", "res2", "res3"]
 PIN_RANGE = {"set": (8, 23), "dir": (16, 23), "out": (8, 23),
              "outod": (16, 23), "in": (0, 23), "waitp": (0, 23),
              "jpin": (0, 23), "jcond": (0, len(CONDS) - 1)}

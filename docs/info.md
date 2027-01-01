@@ -23,6 +23,10 @@ Engine 0 has a 128-byte transmit FIFO so a minimum Ethernet frame fits; engine 1
 
 UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB packets, 10BASE-T transmit, CAN transmit (stuffing and CRC done by the host, `hostlib.py`).
 
+#### Programmable CRC and stuffing
+
+`cfg poly0..3` (bit-reversed polynomial), `cfg crcfmt` (bit 7 invert, bit 6 start at ones, bits 5:0 width), `cfg res0..3` (expected residue), then `cfg crc, 4`. `cfg stuff` sets the run length (bits 3:0) and whether both level
+
 ## External hardware
 
 A microcontroller as SPI host. I2C needs pull-up resistors.

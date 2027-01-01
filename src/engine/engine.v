@@ -85,7 +85,7 @@ module engine (
         .clk(clk), .rst_n(rst_n), .pins(pins_sync),
         .cfg_exec(run_cycle && op == CFG),
         .xfer_exec(run_cycle && op == XFER),
-        .imm(imm), .data_bit(osr[0]),
+        .imm(imm), .osr(osr),
         .xfer_done(xfer_done), .osr_shift(osr_shift),
         .isr_load(isr_load), .isr_value(isr_value),
         .eop(eop), .error(error), .crc_ok(crc_ok), .underrun(underrun),
@@ -164,7 +164,7 @@ module engine (
             if (op == WAIT)
                 waited <= waited + 1'b1;
             if (osr_shift)                    // xfer tx in progress
-                osr <= {1'b0, osr[7:1]};
+                osr <= imm[7] ? {osr[6:0], 1'b0} : {1'b0, osr[7:1]};
         end else begin
             pc    <= pc + 1'b1;
             delay <= has_delay ? ir[5:0] : 6'd0;
@@ -206,7 +206,7 @@ module engine (
 
                 XFER: begin
                     if (osr_shift)
-                        osr <= {1'b0, osr[7:1]};
+                        osr <= imm[7] ? {osr[6:0], 1'b0} : {1'b0, osr[7:1]};
                     if (isr_load)
                         isr <= isr_value;
                 end

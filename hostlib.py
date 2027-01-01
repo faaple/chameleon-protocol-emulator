@@ -1,8 +1,8 @@
 """Host-side helpers: CAN frame bits and Ethernet/UDP frames."""
 import struct
 
-def can_bytes(ident, data):
-    """Standard CAN data frame, stuffed, with CRC15, padded with recessive 1s."""
+def can_stuffed(ident, data):
+    """Reference encoder: stuffed bits from SOF to the end of the CRC."""
     def field(v, n):
         return [(v >> i) & 1 for i in range(n - 1, -1, -1)]
     bits = [0] + field(ident, 11) + [0, 0, 0] + field(len(data), 4)
@@ -22,10 +22,19 @@ def can_bytes(ident, data):
         if run == 5:
             out.append(1 - b)
             run, last = 1, 1 - b
-    out += [1] * 10                      # CRC delimiter, ACK, EOF
+    return out
+
+def can_bytes(ident, data):
+    """The whole frame with CRC delimiter, ACK and EOF, padded with 1s."""
+    out = can_stuffed(ident, data) + [1] * 10
     out += [1] * (-len(out) % 8)
     return bytes(int("".join(map(str, out[i:i + 8])), 2)
                  for i in range(0, len(out), 8))
+
+def can_request(ident, data):
+    """Bytes to queue for programs/can_tx.s (the chip stuffs and adds the CRC)."""
+    head = (ident << 7 | len(data)) & 0x3FFFF        # SOF .. DLC: 19 bits
+    return bytes([ident >> 4, (head >> 3) & 255, (head & 7) << 5]) + data
 
 def udp_frame(payload, src_mac=b"\x02\x00\x00\x00\x00\x01",
               src_ip=(192, 168, 50, 2), port=5000):
