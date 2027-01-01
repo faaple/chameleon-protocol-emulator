@@ -4,6 +4,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 from asm import assemble
+from hostlib import can_bytes
 from line_noise import waveform
 from test_usb import J, data_packet, encode_packet
 
@@ -337,3 +338,102 @@ async def two_engines_i2c_controller_and_target(dut):
         result = await recv(chip, 0)
         assert len(result) == 1 and result[0] & 1 == 0, result   # ACK
         assert await recv(chip, 1) == [address]
+
+
+@cocotb.test()
+async def two_engines_ps2_device_and_host(dut):
+    chip = await pair(dut, "ps2_host.s", "ps2_device.s", owner=0xC000)
+    def bus(uo, low):
+        return 1, (not low >> 6 & 1) << 6 | (not low >> 7 & 1) << 7
+    cocotb.start_soon(wires(dut, bus))
+    for byte in (0x1C, 0xF0):
+        parity = 1 ^ (bin(byte).count("1") & 1)        # odd parity
+        await send(chip, 1, byte, 2 | parity)
+        await chip.wait(60000)
+        assert await recv(chip, 0) == [byte, (parity << 7) | (byte >> 1)]
+
+# ---- JTAG and SWD against fake targets ----
+
+@cocotb.test()
+async def jtag_read_idcode(dut):
+    chip = await setup(dut)
+    await chip.start("jtag_idcode.s")
+    idcode, nxt = 0x4BA00477, {
+        "reset": ("idle", "reset"), "idle": ("idle", "seldr"),
+        "seldr": ("capture", "selir"), "capture": ("shift", "exit"),
+        "shift": ("shift", "exit"), "selir": ("reset", "reset"), "exit": ("idle", "idle")}
+
+    async def target():
+        state, shift, tck = "exit", 0, 0
+        while True:
+            await FallingEdge(dut.clk)
+            uo = int(dut.uo_out.value)
+            new = uo >> 1 & 1
+            if new and not tck:                    # rising TCK
+                if state == "capture":
+                    shift = idcode
+                elif state == "shift":
+                    shift = shift >> 1 | (uo & 1) << 31
+                state = nxt[state][uo >> 2 & 1]
+            elif tck and not new:                  # TDO changes on falling TCK
+                chip.pin(0, shift & 1)
+            tck = new
+
+    cocotb.start_soon(target())
+    await chip.spi(3, 1)
+    await chip.wait(1500)
+    got = await recv(chip, 0)
+    assert int.from_bytes(bytes(got), "little") == idcode, got
+
+@cocotb.test()
+async def swd_read_dpidr(dut):
+    chip = await setup(dut)
+    await chip.start("swd_read.s")
+    value = 0x2BA01477
+    reply = [1, 0, 0] + [(value >> i) & 1 for i in range(32)]
+    reply.append(bin(value).count("1") & 1)
+    stream = [0x9E, 0xE7] + [0xFF] * 7 + [0x00, 0xA5]
+    sent = []
+
+    async def target():
+        swclk, n, index = 0, 0, 0
+        while True:
+            await FallingEdge(dut.clk)
+            oe, out = int(dut.uio_oe.value) & 1, int(dut.uio_out.value) & 1
+            new = int(dut.uo_out.value) >> 1 & 1
+            if new and not swclk:
+                if oe:
+                    sent.append(out)
+                else:
+                    n += 1                         # clock 1 is the turnaround
+                    index = n - 1
+            if not oe:
+                dut.uio_in.value = reply[index] if index < len(reply) else 1
+            swclk = new
+
+    cocotb.start_soon(target())
+    await chip.spi(3, *stream)
+    await chip.wait(5000)
+    got = await recv(chip, 0)
+    want = [1] * 56 + [(b >> i) & 1 for b in stream for i in range(8)]
+    assert sent[:len(want)] == want
+    assert got[0] >> 5 == 1, got                   # ACK = OK
+    assert int.from_bytes(bytes(got[1:5]), "little") == value, got
+    assert got[5] >> 7 == reply[-1]
+
+# ---- CAN (raw transmit) ----
+
+@cocotb.test()
+async def can_transmit_raw(dut):
+    chip = await setup(dut)
+    await chip.start("can_tx_raw.s")
+    frame = can_bytes(0x123, b"\x00\x00\xff")
+    await chip.spi(3, *frame)
+    while chip.out(0):
+        await FallingEdge(dut.clk)
+    await chip.wait(60)
+    got = []
+    for _ in range(len(frame) * 8):
+        got.append(chip.out(0))
+        await chip.wait(120)
+    assert got == [(b >> i) & 1 for b in frame for i in range(7, -1, -1)]
