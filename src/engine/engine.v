@@ -46,7 +46,7 @@ module engine (
 
     reg [5:0]  pc, delay;
     reg [11:0] x, waited;
-    reg [7:0]  osr, isr;
+    reg [7:0]  osr, isr, y;
 
     wire [15:0] ir;
     wire [3:0]  op   = ir[15:12];
@@ -58,7 +58,9 @@ module engine (
     wire level;
     wire obit = flag ? osr[7] : osr[0];
 
-    wire has_delay = op <= PUSH;
+    // PUSH with ir[11:8] != 0 is a compute instruction (see alu.v).
+    wire compute   = (op == PUSH) && (ir[11:8] != 4'd0);
+    wire has_delay = (op <= PUSH) && !compute;
     wire run_cycle = rst_n && (delay == 0);
     wire execute   = run_cycle && !stall;
 
@@ -67,7 +69,7 @@ module engine (
         case (op)
             WAITP: stall = (level != flag);
             PULL:  stall = !tx_valid;
-            PUSH:  stall = !rx_ready;
+            PUSH:  stall = !compute && !rx_ready;
             WAIT:  stall = (waited < imm);
             XFER:  stall = !xfer_done;
             default: stall = 1'b0;
@@ -94,6 +96,15 @@ module engine (
         .pin_release(serial_release), .pin_value(serial_value)
     );
 
+    wire [7:0]  alu_isr, alu_osr, alu_y;
+    wire [11:0] alu_x;
+
+    alu u_alu (
+        .sel(ir[11:8]), .k(ir[7:0]), .isr(isr), .osr(osr), .y(y), .x(x),
+        .isr_next(alu_isr), .osr_next(alu_osr),
+        .y_next(alu_y), .x_next(alu_x)
+    );
+
     // jcond selects one of these with the pin field.
     reg cond_known, cond;
     always @* begin
@@ -105,6 +116,7 @@ module engine (
             5'd3: cond = isr[0];
             5'd4: cond = isr[1];
             5'd5: cond = error;
+            5'd6: cond = (isr == 8'd0);   // zero
             default: begin cond = 1'b0; cond_known = 1'b0; end
         endcase
     end
@@ -147,7 +159,7 @@ module engine (
     );
 
     assign tx_take  = run_cycle && (op == PULL) && tx_valid;
-    assign rx_valid = run_cycle && (op == PUSH) && rx_ready;
+    assign rx_valid = run_cycle && (op == PUSH) && !compute && rx_ready;
     assign rx_data  = isr;
 
     always @(posedge clk) begin
@@ -158,6 +170,7 @@ module engine (
             waited <= 0;
             osr    <= 0;
             isr    <= 0;
+            y      <= 0;
         end else if (delay != 0) begin
             delay <= delay - 1'b1;
         end else if (stall) begin
@@ -180,6 +193,14 @@ module engine (
 
                 PULL:
                     osr <= tx_data;
+
+                PUSH:
+                    if (compute) begin
+                        isr <= alu_isr;
+                        osr <= alu_osr;
+                        y   <= alu_y;
+                        x   <= alu_x;
+                    end
 
                 WAIT:
                     waited <= 0;

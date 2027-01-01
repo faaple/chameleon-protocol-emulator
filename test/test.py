@@ -560,3 +560,43 @@ async def programmed_crc8(dut):
     task = cocotb.start_soon(capture())
     await chip.spi(3, *data)
     assert await task == want
+
+
+# ---- compute instructions: the chip answers on its own ----
+
+async def uart_exchange(chip, byte):
+    for bit in [0] + [(byte >> i) & 1 for i in range(8)]:
+        chip.pin(0, bit)
+        await chip.wait(521)
+    chip.pin(0, 1)                                 # stop bit; reply starts
+    while chip.out(0):
+        await FallingEdge(chip.dut.clk)
+    await chip.wait(260 + 521)
+    got = 0
+    for i in range(8):
+        got |= chip.out(0) << i
+        await chip.wait(521)
+    assert chip.out(0) == 1
+    await chip.wait(1100)
+    return got
+
+@cocotb.test()
+async def uart_responder_without_host(dut):
+    chip = await setup(dut)
+    await chip.start("uart_responder.s")
+    for sent, reply in ((0x61, 0x41), (0x3F, 0x4B), (0x51, 0x71), (0x00, 0x20)):
+        assert await uart_exchange(chip, sent) == reply
+
+@cocotb.test()
+async def i2c_target_matches_address(dut):
+    chip = await pair(dut, "i2c_probe.s", "i2c_target_match.s", owner=0x0C00)
+    def bus(uo, low):
+        sda, scl = int(not low & 0b0101), int(not low & 0b1010)
+        return 1, sda | scl << 1 | sda << 2 | scl << 3
+    cocotb.start_soon(wires(dut, bus))
+    for address, ours in ((0xA0, True), (0x3D, False), (0xA2, False), (0xA0, True)):
+        await send(chip, 0, address)
+        await chip.wait(9000)
+        result = await recv(chip, 0)
+        assert len(result) == 1 and result[0] & 1 == (0 if ours else 1), result
+        assert await recv(chip, 1) == ([address] if ours else [])

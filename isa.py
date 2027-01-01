@@ -10,8 +10,13 @@ from dataclasses import dataclass
 OPS = ["set", "dir", "out", "outod", "in", "waitp",
        "pull", "push", "wait", "ldx", "djnz", "jmp",
        "jpin", "jcond", "cfg", "xfer"]
+# "alu" is not an opcode of its own: it is PUSH with bits 11:8 nonzero.
+# imm = selector << 8 | constant
+ALU = {"mov osr, isr": 1, "mov isr, osr": 2, "mov x, isr": 3, "mov osr, k": 4,
+       "mov isr, x": 5, "xor isr, k": 6, "and isr, k": 7, "add isr, k": 8,
+       "mov y, isr": 9, "xor isr, y": 10, "add isr, y": 11, "mov isr, y": 12}
 IMM_OPS = {"wait", "ldx", "djnz", "jmp", "cfg", "xfer"}
-CONDS = ["txe", "eop", "crcok", "isr0", "isr1", "err"]
+CONDS = ["txe", "eop", "crcok", "isr0", "isr1", "err", "zero"]
 CFG = ["mode", "pins", "period", "crc", "status", "poly0", "poly1", "poly2",
        "poly3", "crcfmt", "stuff", "res0", "res1", "res2", "res3"]
 PIN_RANGE = {"set": (8, 23), "dir": (16, 23), "out": (8, 23),
@@ -27,6 +32,10 @@ class Instr:
     imm: int = 0
 
 def check(i):
+    if i.op == "alu":
+        if not 0x100 <= i.imm < 4096:
+            raise ValueError("bad compute instruction")
+        return
     if i.op not in OPS:
         raise ValueError(f"unknown op {i.op}")
     if i.op in IMM_OPS:
@@ -41,6 +50,8 @@ def check(i):
 
 def encode(i):
     check(i)
+    if i.op == "alu":
+        return OPS.index("push") << 12 | i.imm
     word = OPS.index(i.op) << 12
     if i.op in IMM_OPS:
         return word | i.imm
@@ -50,4 +61,6 @@ def decode(w):
     op = OPS[w >> 12]  # opcodes 12-15 are reserved and raise here
     if op in IMM_OPS:
         return Instr(op, imm=w & 0xFFF)
+    if op == "push" and w & 0x0F00:
+        return Instr("alu", imm=w & 0xFFF)
     return Instr(op, pin=(w >> 7) & 31, flag=(w >> 6) & 1, delay=w & 63)

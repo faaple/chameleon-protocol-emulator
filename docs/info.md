@@ -27,6 +27,10 @@ UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB
 
 `cfg poly0..3` (bit-reversed polynomial), `cfg crcfmt` (bit 7 invert, bit 6 start at ones, bits 5:0 width), `cfg res0..3` (expected residue), then `cfg crc, 4`. `cfg stuff` sets the run length (bits 3:0) and whether both level
 
+#### Compute instructions
+
+`mov`, `xor`, `and`, `add` on the shift registers, a scratch register `y` and the loop counter, plus `jcond zero`. With them the chip can match addresses and build replies without the host (`programs/uart_responder.s`, `programs/i2c_target_match.s`).
+
 ## External hardware
 
 A microcontroller as SPI host. I2C needs pull-up resistors.

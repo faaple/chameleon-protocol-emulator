@@ -1,6 +1,6 @@
 """Two-pass assembler.  Usage: python asm.py prog.s  (prints hex words)"""
 import re, sys
-from isa import Instr, IMM_OPS, CONDS, CFG, encode
+from isa import Instr, IMM_OPS, CONDS, CFG, ALU, encode
 
 FLAGS = {"set": {"0": 0, "1": 1}, "waitp": {"0": 0, "1": 1},
          "dir": {"in": 0, "out": 1}, "out": {"lsb": 0, "msb": 1},
@@ -25,6 +25,15 @@ def assemble(src):
             if m:
                 delay, text = int(m[1]), text[:m.start()]
             op, *args = text.replace(",", " ").split()
+            if op in ("mov", "xor", "and", "add"):
+                dst, src = args
+                key, k = f"{op} {dst}, {src}", 0
+                if key not in ALU:              # the source is a constant
+                    key, k = f"{op} {dst}, k", int(src, 0)
+                if delay or not 0 <= k < 256:
+                    raise ValueError("constant must be 0..255, no delay")
+                words.append(encode(Instr("alu", imm=ALU[key] << 8 | k)))
+                continue
             if op in ("jpin", "jcond"):
                 what, level, target = args
                 sel = CONDS.index(what) if op == "jcond" else int(what)

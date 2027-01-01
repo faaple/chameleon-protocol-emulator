@@ -15,6 +15,7 @@ class State:
     waiting: int = 0      # cycles already spent in WAIT
     sync1: int = 0        # two-flop input synchroniser
     sync2: int = 0
+    y: int = 0            # scratch register
     ser: Serial = field(default_factory=Serial)
 
 def _put(v, pin, bit):
@@ -57,6 +58,20 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
         if not rx_ready:
             return False, None
         pushed = s.isr
+    elif i.op == "alu":
+        sel, k = i.imm >> 8, i.imm & 0xFF
+        if sel == 1:    s.osr = s.isr
+        elif sel == 2:  s.isr = s.osr
+        elif sel == 3:  s.x = s.isr
+        elif sel == 4:  s.osr = k
+        elif sel == 5:  s.isr = s.x & 0xFF
+        elif sel == 6:  s.isr ^= k
+        elif sel == 7:  s.isr &= k
+        elif sel == 8:  s.isr = (s.isr + k) & 0xFF
+        elif sel == 9:  s.y = s.isr
+        elif sel == 10: s.isr ^= s.y
+        elif sel == 11: s.isr = (s.isr + s.y) & 0xFF
+        elif sel == 12: s.isr = s.y
     elif i.op == "wait":
         if s.waiting < i.imm:
             s.waiting += 1
@@ -75,7 +90,7 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
     elif i.op == "jcond":
         value = {"txe": tx is None, "eop": s.ser.eop, "crcok": s.ser.crc_ok(),
                  "isr0": s.isr & 1, "isr1": (s.isr >> 1) & 1,
-                 "err": s.ser.error}.get(CONDS[i.pin] if i.pin < len(CONDS) else None)
+                 "err": s.ser.error, "zero": s.isr == 0}.get(CONDS[i.pin] if i.pin < len(CONDS) else None)
         if value is not None and int(value) == i.flag:
             nxt = i.delay
     elif i.op == "cfg":

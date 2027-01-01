@@ -11,7 +11,10 @@ from test_usb import PAYLOADS, J, data_packet, encode_packet
 from hostlib import PREAMBLE, udp_frame
 
 def random_instr(rng):
-    op = rng.choice(OPS + ["xfer", "xfer"])
+    op = rng.choice(OPS + ["xfer", "xfer", "alu", "alu", "alu"])
+    if op == "alu":
+        k = rng.choice([0, 1, 255, rng.randrange(256)])
+        return encode(Instr(op, imm=rng.randint(1, 15) << 8 | k))
     if op == "cfg":
         reg = rng.randrange(15)
         byte = rng.randrange(256)
