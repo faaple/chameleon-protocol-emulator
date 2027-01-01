@@ -3,8 +3,9 @@ from pathlib import Path
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
+import zlib
 from asm import assemble
-from hostlib import can_bytes
+from hostlib import PREAMBLE, can_bytes, udp_frame
 from line_noise import waveform
 from test_usb import J, data_packet, encode_packet
 
@@ -123,8 +124,12 @@ async def usb_transmit(dut):
     payload = b"\x00\xff\x5a"
     await chip.spi(3, 0x80, 0xC3, *payload)
     want = encode_packet(data_packet(0xC3, payload))
-    while not int(dut.uio_oe.value) & 1:
+    for _ in range(5000):
+        if int(dut.uio_oe.value) & 1:
+            break
         await FallingEdge(dut.clk)
+    else:
+        assert False, f"chip never drove D+, uio_oe={dut.uio_oe.value}"
     await chip.wait(20)
     for symbol in want:
         v = int(dut.uio_out.value)
@@ -437,3 +442,49 @@ async def can_transmit_raw(dut):
         got.append(chip.out(0))
         await chip.wait(120)
     assert got == [(b >> i) & 1 for b in frame for i in range(7, -1, -1)]
+
+
+# ---- 10BASE-T transmit ----
+
+@cocotb.test()
+async def ethernet_transmit(dut):
+    chip = await setup(dut)
+    await chip.start("eth_tx.s")
+    frame = udp_frame(b"hello from the chip")
+    await chip.spi(3, *PREAMBLE, *frame)
+    dplus = lambda: int(dut.uio_out.value) >> 4 & 1
+    while not dplus():                     # first bit of 0x55 is 1: low then high
+        await FallingEdge(dut.clk)
+    for _ in range(1):
+        await FallingEdge(dut.clk)
+    bits = []
+    for _ in range((len(PREAMBLE) + len(frame) + 4) * 8):
+        second = int(dut.uio_out.value) >> 4 & 3
+        for _ in range(3):
+            await FallingEdge(dut.clk)
+        first_of_next = int(dut.uio_out.value) >> 4 & 3
+        for _ in range(3):
+            await FallingEdge(dut.clk)
+        assert second in (1, 2)
+        bits.append(second & 1)
+    data = bytes(sum(b << i for i, b in enumerate(bits[k:k + 8]))
+                 for k in range(0, len(bits), 8))
+    assert data[:8] == PREAMBLE
+    assert data[8:-4] == frame
+    assert data[-4:] == zlib.crc32(frame).to_bytes(4, "little")
+
+@cocotb.test()
+async def ethernet_link_pulse(dut):
+    chip = await setup(dut)
+    ldx = words_of("eth_tx.s")[7]
+    await load(chip, 0, "eth_tx.s", {ldx: (ldx & 0xF000) | 1})   # short interval
+    await chip.spi(2, 1)
+    highs, run = [], 0
+    for _ in range(20000):
+        await FallingEdge(dut.clk)
+        if int(dut.uio_out.value) >> 4 & 1:
+            run += 1
+        elif run:
+            highs.append(run)
+            run = 0
+    assert highs and all(h == 6 for h in highs), highs       # 100 ns

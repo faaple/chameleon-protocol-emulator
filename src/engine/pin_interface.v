@@ -40,24 +40,30 @@ module pin_interface (
     assign pin_level = sync2[pin_select];
     assign pins_sync = sync2;
 
+    // Serial drive first, then the instruction's own write on top of it.
+    reg [15:0] next_out, next_oe;
+    always @* begin
+        next_out = pin_out;
+        next_oe  = pin_oe;
+        if (serial_drive) begin
+            next_out = (pin_out & ~serial_mask) | (serial_value & serial_mask);
+            next_oe  = pin_oe | serial_mask;
+        end
+        if (serial_release)
+            next_oe = next_oe & ~serial_mask;
+        if (write_out)
+            next_out[pin_index] = out_value;
+        if (write_oe)
+            next_oe[pin_index] = oe_value;
+    end
+
     always @(posedge clk) begin
         if (!rst_n) begin
             pin_out <= 16'h00FF;
             pin_oe  <= 16'h00FF;
         end else begin
-            if (write_out)
-                pin_out[pin_index] <= out_value;
-
-            if (write_oe)
-                pin_oe[pin_index] <= oe_value;
-
-            if (serial_drive) begin
-                pin_out <= (pin_out & ~serial_mask) | (serial_value & serial_mask);
-                pin_oe  <= pin_oe | serial_mask;
-            end
-
-            if (serial_release)
-                pin_oe <= pin_oe & ~serial_mask;
+            pin_out <= next_out;
+            pin_oe  <= next_oe;
         end
     end
 endmodule

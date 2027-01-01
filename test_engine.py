@@ -8,13 +8,14 @@ from asm import assemble
 from isa import Instr, OPS, PIN_RANGE, IMM_OPS, encode
 from model import State, step
 from test_usb import PAYLOADS, J, data_packet, encode_packet
+from hostlib import PREAMBLE, udp_frame
 
 def random_instr(rng):
     op = rng.choice(OPS + ["xfer", "xfer"])
     if op == "cfg":
         reg = rng.randrange(5)
-        val = [rng.randrange(4), rng.choice([16, 16, rng.randint(8, 22)]),
-               rng.randint(2, 8), rng.randrange(3), rng.randrange(256)][reg]
+        val = [rng.randrange(8), rng.choice([16, 16, rng.randint(8, 22)]),
+               rng.randint(2, 8), rng.randrange(4), rng.randrange(256)][reg]
         return encode(Instr(op, imm=reg << 8 | val))
     if op == "xfer":
         imm = rng.choice([rng.randint(1, 8), rng.randint(1, 8) | 16, 32, 64,
@@ -110,3 +111,10 @@ async def usb_packets(dut):
             wave = [dp << 16 | dm << 17 for dp, dm in line for _ in range(period)]
             await lockstep(dut, retime(load("usb_rx.s")), len(wave),
                            random.Random(k), f"rx {period} {k}", stimulus=wave)
+
+@cocotb.test()
+async def ethernet_frame(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    prog = assemble((Path(__file__).parent / "programs" / "eth_tx.s").read_text())
+    queue = list(PREAMBLE + udp_frame(b"lockstep"))
+    await lockstep(dut, prog, 4500, random.Random(3), "eth", queue=queue)

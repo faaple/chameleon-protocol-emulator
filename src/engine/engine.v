@@ -77,7 +77,8 @@ module engine (
     // Serial helper (cfg / xfer).
     wire        xfer_done, osr_shift, isr_load, eop, error, crc_ok;
     wire [7:0]  isr_value;
-    wire [23:0] pins_sync, serial_mask, serial_value;
+    wire [23:0] pins_sync;
+    wire [15:0] serial_mask, serial_value;     // pins 23..8
     wire        serial_drive, serial_release;
 
     serial_unit u_serial_unit (
@@ -139,8 +140,8 @@ module engine (
         .pins_sync  (pins_sync),
         .serial_drive   (serial_drive),
         .serial_release (serial_release),
-        .serial_mask    (serial_mask[23:8]),
-        .serial_value   (serial_value[23:8]),
+        .serial_mask    (serial_mask),
+        .serial_value   (serial_value),
         .pin_out    (pin_out),
         .pin_oe     (pin_oe)
     );

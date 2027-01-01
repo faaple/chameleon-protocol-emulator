@@ -2,7 +2,8 @@
 
 D+ is the 'pins' setting, D- is the next pin. Low-speed USB: J = (0,1).
 """
-CRCS = {0: None, 1: (5, 0x14, 0x06), 2: (16, 0xA001, 0xB001)}  # width, poly, residue
+CRCS = {0: None, 1: (5, 0x14, 0x06), 2: (16, 0xA001, 0xB001),
+        3: (32, 0xEDB88320, 0xDEBB20E3)}  # width, poly, residue
 
 def crc_bit(crc, bit, poly):
     return (crc >> 1) ^ poly if (crc ^ bit) & 1 else crc >> 1
@@ -11,6 +12,7 @@ class Serial:
     def __init__(self):
         self.base, self.period, self.nrzi, self.stuff = 16, 40, True, True
         self.kind, self.crc, self.status = 0, 0, []
+        self.manch, self.mid, self.mid_bit = False, False, 0
         # transmit
         self.timer, self.late, self.sending, self.underrun = 0, 0, False, False
         self.level, self.ones, self.n, self.tail = 0, 0, 0, 0
@@ -23,7 +25,7 @@ class Serial:
 
     def configure(self, reg, val):
         if reg == "mode":
-            self.nrzi, self.stuff = bool(val & 1), bool(val & 2)
+            self.nrzi, self.stuff, self.manch = bool(val & 1), bool(val & 2), bool(val & 4)
         elif reg == "pins":
             self.base = val & 31
         elif reg == "period":
@@ -41,27 +43,37 @@ class Serial:
         if self.kind:
             self.crc = crc_bit(self.crc, bit, CRCS[self.kind][1])
 
-    def tick(self, pins):
+    def tick(self, pins, s):
         if self.timer:
             self.timer -= 1
         elif self.sending:
             self.late += 1
+        if self.mid and self.timer == self.period - self.period // 2:
+            self._pins(s, self.mid_bit, 1 - self.mid_bit)
+            self.mid = False
         if self.rx != "off":
             self._receive((pins >> self.base) & 1, (pins >> (self.base + 1)) & 1)
 
     # ---- transmit ----
     def _drive(self, s, dp, dm):
         self.underrun |= self.late > 0
+        self._pins(s, dp, dm)
+        self.timer, self.late, self.mid = self.period, 0, False
+
+    def _pins(self, s, dp, dm):
         mask = 3 << self.base
         s.out = (s.out & ~mask) | (dp << self.base) | (dm << (self.base + 1))
         s.oe |= mask
-        self.timer, self.late = self.period, 0
 
     def _send(self, s, bit):
         if not self.sending:
             self.level, self.ones, self.sending, self.late = 0, 0, True, 0
         self.level = self.level ^ (not bit) if self.nrzi else bit
-        self._drive(s, int(self.level), int(not self.level))
+        if self.manch:
+            self._drive(s, int(not bit), int(bool(bit)))
+            self.mid, self.mid_bit = True, int(bool(bit))
+        else:
+            self._drive(s, int(self.level), int(not self.level))
         self.ones = min(self.ones + 1, 7) if bit else 0
 
     def xfer(self, s, imm):
@@ -75,6 +87,12 @@ class Serial:
             return False
         if imm & 64:                             # EOP: SE0, SE0, J, release
             self.tail += 1
+            if self.manch:
+                self._drive(s, int(self.tail < 4), 0)
+                if self.tail < 4:
+                    return False
+                self.tail, self.sending, self.ones = 0, False, 0
+                return True
             if self.tail <= 2:
                 self._drive(s, 0, 0)
             elif self.tail == 3:

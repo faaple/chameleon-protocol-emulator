@@ -9,7 +9,7 @@
 //   01 addr {hi lo}...  load the selected engine's program (while it is stopped)
 //   02 ctrl             bit 0 / bit 1: run engine 0 / 1 (02 03 starts both)
 //   03 d0 [d1 ...]      queue bytes for the selected engine, visible at CS rise
-//                       (16 bytes per engine)
+//                       (engine 0: 128 bytes, engine 1: 16)
 //   04 xx xx            MISO: byte 2 = status, byte 3 = next received byte
 //                       status = {0, underrun, pkt[1:0], rx_waiting, tx_space}
 //   05 n                select engine n for 01 / 03 / 04 (default 0)
@@ -66,7 +66,7 @@ module tt_um_faaple_chameleon (
 
     wire [23:0] pins = {uio_in, uo_out, ui_in};
 
-    engine_channel u_ch0 (
+    engine_channel #(.TX_AW(7)) u_ch0 (
         .clk(clk), .rst_n(rst_n), .run(run[0]),
         .prog_we(prog_we[0]), .prog_addr(prog_addr), .prog_data(prog_data),
         .pins_in(pins), .pin_out(out0), .pin_oe(oe0),
@@ -74,7 +74,7 @@ module tt_um_faaple_chameleon (
         .rx_pop(rx_pop[0]), .rx_head(rx_head[7:0]),
         .status_read(status_read[0]), .status(status[7:0])
     );
-    engine_channel u_ch1 (
+    engine_channel #(.TX_AW(4)) u_ch1 (
         .clk(clk), .rst_n(rst_n), .run(run[1]),
         .prog_we(prog_we[1]), .prog_addr(prog_addr), .prog_data(prog_data),
         .pins_in(pins), .pin_out(out1), .pin_oe(oe1),

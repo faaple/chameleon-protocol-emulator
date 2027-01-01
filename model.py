@@ -25,7 +25,7 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
     Returns (tx_taken, rx_byte_or_None)."""
     seen = s.sync2
     s.sync2, s.sync1 = s.sync1, pins_in
-    s.ser.tick(seen)
+    s.ser.tick(seen, s)
     if s.delay:
         s.delay -= 1
         return False, None
@@ -75,8 +75,8 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
     elif i.op == "jcond":
         value = {"txe": tx is None, "eop": s.ser.eop, "crcok": s.ser.crc_ok(),
                  "isr0": s.isr & 1, "isr1": (s.isr >> 1) & 1,
-                 "err": s.ser.error}[CONDS[i.pin]]
-        if int(value) == i.flag:
+                 "err": s.ser.error}.get(CONDS[i.pin] if i.pin < len(CONDS) else None)
+        if value is not None and int(value) == i.flag:
             nxt = i.delay
     elif i.op == "cfg":
         s.ser.configure(CFG[i.imm >> 8], i.imm & 0xFF)

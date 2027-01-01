@@ -17,9 +17,11 @@ Two engines run independently. SPI commands `05 n` (select engine), `02 m` (run 
 
 Use a 60 MHz clock. Over SPI (mode 0, SCK at most 6 MHz): stop the engine (`02 00`), load an assembled program (`01 00` then words, high byte first), run (`02 01`), then send bytes (`03 xx`) or read them (`04 00 00`).
 
+Engine 0 has a 128-byte transmit FIFO so a minimum Ethernet frame fits; engine 1 has 16 bytes.
+
 #### Protocols (programs/)
 
-UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB packets, CAN transmit (stuffing and CRC done by the host, `hostlib.py`).
+UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB packets, 10BASE-T transmit, CAN transmit (stuffing and CRC done by the host, `hostlib.py`).
 
 ## External hardware
 

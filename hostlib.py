@@ -1,4 +1,5 @@
-"""Host-side helpers: CAN frame bits."""
+"""Host-side helpers: CAN frame bits and Ethernet/UDP frames."""
+import struct
 
 def can_bytes(ident, data):
     """Standard CAN data frame, stuffed, with CRC15, padded with recessive 1s."""
@@ -25,3 +26,17 @@ def can_bytes(ident, data):
     out += [1] * (-len(out) % 8)
     return bytes(int("".join(map(str, out[i:i + 8])), 2)
                  for i in range(0, len(out), 8))
+
+def udp_frame(payload, src_mac=b"\x02\x00\x00\x00\x00\x01",
+              src_ip=(192, 168, 50, 2), port=5000):
+    """Broadcast UDP frame without preamble or FCS, padded to 60 bytes."""
+    udp = struct.pack("!HHHH", port, port, 8 + len(payload), 0) + payload
+    head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
+                       bytes(src_ip), b"\xff" * 4)
+    total = sum(struct.unpack("!10H", head))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    head = head[:10] + struct.pack("!H", total ^ 0xFFFF) + head[12:]
+    return (b"\xff" * 6 + src_mac + b"\x08\x00" + head + udp).ljust(60, b"\0")
+
+PREAMBLE = b"\x55" * 7 + b"\xd5"

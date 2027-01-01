@@ -1,6 +1,6 @@
 // One protocol engine with its own program memory, FIFOs and status bits.
 `default_nettype none
-module engine_channel (
+module engine_channel #(parameter TX_AW = 4) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        run,
@@ -24,12 +24,12 @@ module engine_channel (
     wire       status_we, underrun;
     reg  [1:0] pkt_status;
 
-    byte_fifo u_tx_fifo (
+    byte_fifo #(.AW(TX_AW)) u_tx_fifo (
         .clk(clk), .rst_n(rst_n), .push(tx_push), .push_data(tx_byte),
         .commit(tx_commit), .pop(tx_take),
         .head(tx_data), .valid(tx_valid), .full(tx_full)
     );
-    byte_fifo u_rx_fifo (
+    byte_fifo #(.AW(4)) u_rx_fifo (
         .clk(clk), .rst_n(rst_n), .push(rx_valid), .push_data(rx_data),
         .commit(1'b1), .pop(rx_pop),
         .head(rx_head), .valid(rx_avail), .full(rx_full)
