@@ -36,3 +36,12 @@ def test_every_program_assembles_and_fits():
     from pathlib import Path
     for f in (Path(__file__).parent / "programs").glob("*.s"):
         assert len(assemble(f.read_text())) <= 64, f.name
+
+def test_clash_condition():
+    src = "cfg watch, 0\nout 8, msb\njcond clash 1 yes\nno: jmp no\nyes: jmp yes"
+    prog = assemble(src)
+    for level, osr, pc in ((0, 0x80, 4), (1, 0x80, 3), (0, 0x00, 3)):
+        s = State(osr=osr)
+        for _ in range(3):
+            step(prog, s, pins_in=level)
+        assert s.pc == pc

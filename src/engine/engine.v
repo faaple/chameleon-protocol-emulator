@@ -47,6 +47,7 @@ module engine (
     reg [5:0]  pc, delay;
     reg [11:0] x, waited;
     reg [7:0]  osr, isr, y;
+    reg        sent;                  // bit last shifted out by out / outod
 
     wire [15:0] ir;
     wire [3:0]  op   = ir[15:12];
@@ -82,6 +83,7 @@ module engine (
     wire [23:0] pins_sync;
     wire [15:0] serial_mask, serial_value;     // pins 23..8
     wire        serial_drive, serial_release;
+    wire        lost, watch_level;
 
     serial_unit u_serial_unit (
         .clk(clk), .rst_n(rst_n), .pins(pins_sync),
@@ -91,6 +93,7 @@ module engine (
         .xfer_done(xfer_done), .osr_shift(osr_shift),
         .isr_load(isr_load), .isr_value(isr_value),
         .eop(eop), .error(error), .crc_ok(crc_ok), .underrun(underrun),
+        .lost(lost), .watch_level(watch_level),
         .status_we(status_we), .status_data(status_data),
         .pin_mask(serial_mask), .pin_drive(serial_drive),
         .pin_release(serial_release), .pin_value(serial_value)
@@ -107,6 +110,7 @@ module engine (
 
     // jcond selects one of these with the pin field.
     reg cond_known, cond;
+    wire clash = sent && !watch_level;     // released the line, read it low
     always @* begin
         cond_known = 1'b1;
         case (pin)
@@ -117,6 +121,8 @@ module engine (
             5'd4: cond = isr[1];
             5'd5: cond = error;
             5'd6: cond = (isr == 8'd0);   // zero
+            5'd7: cond = clash;
+            5'd8: cond = lost;
             default: begin cond = 1'b0; cond_known = 1'b0; end
         endcase
     end
@@ -181,6 +187,7 @@ module engine (
             osr    <= 0;
             isr    <= 0;
             y      <= 0;
+            sent   <= 0;
         end else if (delay != 0) begin
             delay <= delay - 1'b1;
         end else if (stall) begin
@@ -192,9 +199,11 @@ module engine (
             delay <= has_delay ? ir[5:0] : 6'd0;
 
             case (op)
-                OUT, OUTOD:
+                OUT, OUTOD: begin
+                    sent <= obit;
                     osr <= flag ? {osr[6:0], 1'b0} :
                                    {1'b0, osr[7:1]};
+                end
 
                 IN:
                     isr <= flag ? {isr[6:0], level} :

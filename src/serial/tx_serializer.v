@@ -8,6 +8,10 @@ module tx_serializer (
     input  wire        manch,       // Manchester: ~bit, then bit mid-period
     input  wire [3:0]  stuff_len,   // stuff after this many bits
     input  wire        stuff_both,  // 0: runs of ones, 1: runs of either level
+    input  wire        arb,         // watch for a lost bit
+    input  wire        line,        // the watched pin
+    input  wire        arb_clear,
+    output wire        lost_now,    // we sent a 1 and read a 0
     input  wire [7:0]  period,
     input  wire        exec,        // an "xfer tx" instruction is active
     input  wire        send_crc,
@@ -35,7 +39,14 @@ module tx_serializer (
     reg [3:0] run;                  // length of the current run
     reg       last_bit;
     reg [1:0] tail;
-    reg       level, sending, late;
+    reg       level, sending, late, lost;
+
+    // Sample three quarters of the way through each bit.
+    wire [7:0] quarter = {2'b0, period[7:2]};
+    wire hit = arb && sending && last_bit && !line && quarter != 0 &&
+               ({1'b0, timer} == {1'b0, quarter} + 9'd1);
+    // Registered, to keep the comparison out of the next-instruction path.
+    assign lost_now = lost;
 
     wire ready    = (timer <= 8'd1);                  // bit boundary reached
     wire late_now = late || (timer == 0 && sending);
@@ -44,7 +55,7 @@ module tx_serializer (
     wire pending  = stuff && run == stuff_len;
     wire nrz      = !nrzi && !manch;
     wire last = (n + 6'd1 >= width);
-    assign mid = mid_pending &&
+    assign mid = mid_pending && !lost_now &&
                  ({1'b0, timer} == {1'b0, period} - {2'b0, period[7:1]} + 9'd1);
     reg finish;                                       // Manchester packet end
 
@@ -59,7 +70,9 @@ module tx_serializer (
     always @* begin
         done = 0; shift = 0; crc_feed = 0; drive = 0; dp = 0; dm = 0;
         release_pins = 0; send = 0; bit_value = 0; finish = 0;
-        if (exec && ready) begin
+        if (exec && lost_now) begin
+            done = 1;                                 // give up: drive nothing
+        end else if (exec && ready) begin
             if (pending) begin
                 send = 1;                             // stuffed bit
                 bit_value = stuff_both ? !last_bit : 1'b0;
@@ -100,7 +113,7 @@ module tx_serializer (
         if (!rst_n) begin
             timer <= 0; n <= 0; run <= 0; last_bit <= 0; tail <= 0;
             level <= 0; sending <= 0; late <= 0; underrun <= 0;
-            mid_pending <= 0; mid_bit <= 0;
+            mid_pending <= 0; mid_bit <= 0; lost <= 0;
         end else begin
             timer <= drive ? period : (timer != 0 ? timer - 8'd1 : 8'd0);
             late  <= drive ? 1'b0 : late_now;
@@ -118,7 +131,7 @@ module tx_serializer (
                 run      <= next_run;
                 last_bit <= bit_value;
             end
-            if (exec && ready && !pending) begin
+            if (exec && ready && !pending && !lost_now) begin
                 if (send_eop && !nrz)
                     tail <= tail + 2'd1;              // wraps to 0 on release
                 else if (send)
@@ -127,6 +140,12 @@ module tx_serializer (
             if (release_pins || finish) begin
                 sending <= 1'b0; run <= 0;
             end
+            if (hit) begin
+                sending <= 1'b0; run <= 0; n <= 0; tail <= 0;
+                mid_pending <= 1'b0;
+            end
+            if (arb_clear)  lost <= 1'b0;
+            else if (hit)   lost <= 1'b1;
         end
     end
 endmodule

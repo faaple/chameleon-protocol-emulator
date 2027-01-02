@@ -16,9 +16,9 @@ ALU = {"mov osr, isr": 1, "mov isr, osr": 2, "mov x, isr": 3, "mov osr, k": 4,
        "mov isr, x": 5, "xor isr, k": 6, "and isr, k": 7, "add isr, k": 8,
        "mov y, isr": 9, "xor isr, y": 10, "add isr, y": 11, "mov isr, y": 12}
 IMM_OPS = {"wait", "ldx", "djnz", "jmp", "cfg", "xfer"}
-CONDS = ["txe", "eop", "crcok", "isr0", "isr1", "err", "zero"]
+CONDS = ["txe", "eop", "crcok", "isr0", "isr1", "err", "zero", "clash", "lost"]
 CFG = ["mode", "pins", "period", "crc", "status", "poly0", "poly1", "poly2",
-       "poly3", "crcfmt", "stuff", "res0", "res1", "res2", "res3"]
+       "poly3", "crcfmt", "stuff", "res0", "res1", "res2", "res3", "watch"]
 PIN_RANGE = {"set": (8, 23), "dir": (16, 23), "out": (8, 23),
              "outod": (16, 23), "in": (0, 23), "waitp": (0, 23),
              "jpin": (0, 23), "jcond": (0, len(CONDS) - 1)}

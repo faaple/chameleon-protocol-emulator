@@ -31,7 +31,8 @@ UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB
 
 `mov`, `xor`, `and`, `add` on the shift registers, a scratch register `y` and the loop counter, plus `jcond zero`. With them the chip can match addresses and build replies without the host (`programs/uart_responder.s`, `programs/i2c_target_match.s`).
 
-### Firmware variants
+#### Firmware variants
+
 | Area | Programs |
 |---|---|
 | UART | `uart_*_9600`, `uart_*_1m`, `uart_*_parity` (host computes parity), `uart_rx_check` (framing) |
@@ -39,6 +40,10 @@ UART, SPI, I2C, PS/2 (host and device), JTAG IDCODE read, SWD register read, USB
 | I2C | `i2c` (100 kHz), `i2c_400k`: register write and read (write pointer, then read) |
 | Debug | `swd_write`, `jtag_shift` (whole bytes) |
 | PS/2 | `ps2_send` (host to device) |
+
+#### Arbitration loss
+
+`cfg watch` names the pin that carries the bus level. `jcond clash` is true when the last shifted-out bit was 1 but that pin reads 0; with bit 7 set, `xfer tx` checks every bit itself, stops driving and sets `jcond lost`. See `programs/can_tx.s` and `programs/i2c_multi_write.s`.
 
 ## External hardware
 

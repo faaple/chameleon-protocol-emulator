@@ -16,6 +16,7 @@ class State:
     sync1: int = 0        # two-flop input synchroniser
     sync2: int = 0
     y: int = 0            # scratch register
+    sent: int = 0         # bit last shifted out by out / outod
     ser: Serial = field(default_factory=Serial)
 
 def _put(v, pin, bit):
@@ -38,6 +39,7 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
         s.oe = _put(s.oe, i.pin, i.flag)
     elif i.op in ("out", "outod"):
         bit = (s.osr >> (7 if i.flag else 0)) & 1
+        s.sent = bit
         s.osr = (s.osr << 1) & 0xFF if i.flag else s.osr >> 1
         if i.op == "out":
             s.out = _put(s.out, i.pin, bit)
@@ -90,7 +92,8 @@ def step(prog, s, pins_in=0, tx=None, rx_ready=True):
     elif i.op == "jcond":
         value = {"txe": tx is None, "eop": s.ser.eop, "crcok": s.ser.crc_ok(),
                  "isr0": s.isr & 1, "isr1": (s.isr >> 1) & 1,
-                 "err": s.ser.error, "zero": s.isr == 0}.get(CONDS[i.pin] if i.pin < len(CONDS) else None)
+                 "err": s.ser.error, "zero": s.isr == 0, "lost": s.ser.lost,
+                 "clash": bool(s.sent) and not s.ser.line(seen)}.get(CONDS[i.pin] if i.pin < len(CONDS) else None)
         if value is not None and int(value) == i.flag:
             nxt = i.delay
     elif i.op == "cfg":

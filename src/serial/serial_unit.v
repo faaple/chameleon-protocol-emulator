@@ -17,6 +17,8 @@ module serial_unit (
     output wire        error,
     output wire        crc_ok,
     output wire        underrun,
+    output wire        lost,
+    output wire        watch_level,
     output wire        status_we,
     output wire [7:0]  status_data,
     output wire [15:0] pin_mask,      // pins 23..8
@@ -26,7 +28,7 @@ module serial_unit (
 );
     localparam C_MODE = 4'd0, C_PINS = 4'd1, C_PERIOD = 4'd2,
                C_CRC = 4'd3, C_STATUS = 4'd4,
-               C_FORMAT = 4'd9, C_STUFF = 4'd10;
+               C_FORMAT = 4'd9, C_STUFF = 4'd10, C_WATCH = 4'd15;
     // 5..8: polynomial bytes 0..3, 11..14: residue bytes 0..3
 
     wire [3:0] creg = imm[11:8];
@@ -37,6 +39,8 @@ module serial_unit (
     reg [7:0] period;
     reg [3:0] stuff_len;
     reg       stuff_both;
+    reg [4:0] watch;          // pin compared with the bit being sent
+    reg       arb;            // let xfer tx stop itself when a bit is lost
 
     // xfer tx options: imm[7] MSB first, imm[8] send ones (no osr)
     wire data_bit = imm[8] ? 1'b1 : imm[7] ? osr[7] : osr[0];
@@ -45,12 +49,14 @@ module serial_unit (
         if (!rst_n) begin
             nrzi <= 1'b1; stuff <= 1'b1; manch <= 1'b0; base <= 5'd16; period <= 8'd40;
             stuff_len <= 4'd6; stuff_both <= 1'b0;
+            watch <= 5'd0; arb <= 1'b0;
         end else if (cfg_exec) begin
             case (creg)
                 C_MODE:   {manch, stuff, nrzi} <= cval[2:0];
                 C_PINS:   base <= cval[4:0];
                 C_PERIOD: period <= cval;
                 C_STUFF:  {stuff_both, stuff_len} <= cval[4:0];
+                C_WATCH:  begin watch <= cval[4:0]; arb <= cval[7]; end
                 default: ;
             endcase
         end
@@ -84,6 +90,8 @@ module serial_unit (
     tx_serializer u_tx (
         .clk(clk), .rst_n(rst_n), .nrzi(nrzi), .stuff(stuff), .manch(manch), .period(period),
         .stuff_len(stuff_len), .stuff_both(stuff_both),
+        .arb(arb), .line(watch_level),
+        .arb_clear(cfg_exec && creg == C_WATCH), .lost_now(lost),
         .exec(xfer_exec && !is_rx),
         .send_crc(imm[5]), .send_eop(imm[6]), .feed_crc(imm[4]),
         .count(imm[3:0]), .data_bit(data_bit), .take_osr(!imm[8]),
@@ -94,6 +102,8 @@ module serial_unit (
     );
 
     wire [23:0] shifted = pins >> base;
+    wire [31:0] all_pins = {8'd0, pins};
+    assign watch_level = all_pins[watch];
     wire [23:0] mask    = 24'd3 << base;
     wire [23:0] value   = {22'd0, tx_bit_dm, tx_bit_dp} << base;
 

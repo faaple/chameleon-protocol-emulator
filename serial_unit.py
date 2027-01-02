@@ -21,6 +21,7 @@ class Serial:
         self.run, self.last, self.rx_run, self.rx_last = 0, 0, 0, 0
         self.stuff_len, self.stuff_both = 6, False
         self.user_poly, self.user_residue, self.format = 0, 0, 0
+        self.watch, self.arb, self.lost, self.hit = 0, False, False, False
         # receive
         self.rx = "off"           # off, hunt, data
         self.phase, self.prev_line, self.prev_bit = 0, 0, 0
@@ -46,6 +47,9 @@ class Serial:
             setattr(self, name, old | val << shift)
         elif reg == "crcfmt":
             self.format = val
+        elif reg == "watch":
+            self.watch, self.arb = val & 31, bool(val & 128)
+            self.lost, self.hit = False, False
         elif reg == "stuff":
             self.stuff_len, self.stuff_both = val & 15, bool(val & 16)
         else:
@@ -69,9 +73,19 @@ class Serial:
         if self.kind:
             self.crc = crc_bit(self.crc, bit, self._poly())
 
+    def line(self, pins):
+        return (pins >> self.watch) & 1
+
     def tick(self, pins, s):
+        if self.hit:                        # the flag is registered
+            self.lost, self.hit = True, False
         if self.timer:
             self.timer -= 1
+            quarter = self.period >> 2
+            if (self.arb and self.sending and self.last and quarter
+                    and self.timer == quarter and not self.line(pins)):
+                self.hit, self.sending, self.mid = True, False, False
+                self.run, self.n, self.tail = 0, 0, 0
         elif self.sending:
             self.late += 1
         if self.mid and self.timer == self.period - self.period // 2:
@@ -112,6 +126,8 @@ class Serial:
         """Returns True when the instruction has finished."""
         if imm >> 11:
             return self._xfer_rx(s, imm)
+        if self.lost:                            # give up: drive nothing
+            return True
         if self.timer:
             return False
         if self.stuff and self.run == self.stuff_len:   # stuffed bit first

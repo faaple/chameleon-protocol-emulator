@@ -1,7 +1,8 @@
 ; CAN data frame at 500 kbit/s. TXD=8, RXD=0 (through a transceiver).
 ; The chip does bit stuffing and CRC15. Host queues: {SOF, ID[10:4]},
 ; {ID[3:0], RTR, IDE, r0, DLC[3]}, {DLC[2:0], 00000}, then the data bytes.
-; Status after the frame: 1 = acknowledged, 2 = no ACK.
+; Status after the frame: 1 = acknowledged, 2 = no ACK, 3 = arbitration lost
+; (queue the frame again). It does not wait for bus idle before starting.
       cfg pins, 8
       cfg period, 120
       cfg stuff, 0x15    ; after 5 equal bits, either level
@@ -11,10 +12,15 @@
 next: jcond txe 1 next
       cfg mode, 2        ; NRZ with stuffing
       cfg crc, 4
+      cfg watch, 0x80      ; arbitration: compare TXD with RXD (pin 0)
       pull
-      xfer tx, 8, crc, msb
+      xfer tx, 8, crc, msb ; SOF, ID[10:4]
       pull
-      xfer tx, 8, crc, msb
+      xfer tx, 5, crc, msb ; ID[3:0], RTR
+      wait 95              ; past the sample point of RTR
+      jcond lost 1 lose
+      cfg watch, 0         ; end of the arbitration field
+      xfer tx, 3, crc, msb ; IDE, r0, DLC[3]
       pull
       xfer tx, 3, crc, msb
 data: jcond txe 1 end
@@ -34,3 +40,7 @@ tail: xfer tx, 8, one    ; ACK delimiter, end of frame, intermission
       xfer tx, 3, one
       xfer tx, eop
       jmp next
+lose: cfg status, 3        ; another node won: drop the rest of this frame
+drain: jcond txe 1 next
+      pull
+      jmp drain

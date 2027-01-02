@@ -16,12 +16,13 @@ def random_instr(rng):
         k = rng.choice([0, 1, 255, rng.randrange(256)])
         return encode(Instr(op, imm=rng.randint(1, 15) << 8 | k))
     if op == "cfg":
-        reg = rng.randrange(15)
+        reg = rng.randrange(16)
         byte = rng.randrange(256)
         val = {0: rng.randrange(8), 1: rng.choice([16, 16, rng.randint(8, 22)]),
                2: rng.randint(2, 8), 3: rng.randrange(5),
                9: rng.randrange(4) << 6 | rng.randint(0, 32),
-               10: rng.randrange(2) << 4 | rng.randint(2, 7)}.get(reg, byte)
+               10: rng.randrange(2) << 4 | rng.randint(2, 7),
+               15: rng.randrange(2) << 7 | rng.randint(0, 23)}.get(reg, byte)
         return encode(Instr(op, imm=reg << 8 | val))
     if op == "xfer":
         imm = rng.choice([rng.randint(1, 8), rng.randint(1, 8) | 16, 32, 64,

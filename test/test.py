@@ -979,3 +979,75 @@ async def can_remote_frame(dut):
     task = cocotb.start_soon(can_bus(chip, len(want), None))
     await chip.spi(3, *can_request(0x2A5, b"", remote=8))
     assert await task == want
+
+
+# ---- arbitration: another controller wins the bus ----
+
+def first_one_to_zero(frame_bits_, start):
+    return next(i for i in range(start, len(frame_bits_)) if frame_bits_[i])
+
+@cocotb.test()
+async def can_arbitration_loss(dut):
+    chip = await setup(dut)
+    await chip.start("can_tx.s")
+    ident, data = 0x7F0, b"\x11\x22"
+    want = msb_bits(can_bytes(ident, data))
+    lose_at = first_one_to_zero(want, 3)      # a recessive ID bit
+    seen = []
+
+    async def bus(other_wins):
+        while chip.out(0):
+            await FallingEdge(dut.clk)
+        for n in range(len(want)):
+            for k in range(120):              # RXD = wired AND of both nodes
+                chip.pin(0, chip.out(0) and not (other_wins and n == lose_at))
+                if k == 60:
+                    seen.append(chip.out(0))
+                await FallingEdge(dut.clk)
+
+    for other_wins, status in ((True, 3), (False, 2)):
+        seen.clear()
+        task = cocotb.start_soon(bus(other_wins))
+        await chip.spi(3, *can_request(ident, data))
+        await task
+        if other_wins:                        # silent from the lost bit on
+            assert seen[:lose_at + 1] == want[:lose_at + 1]
+            assert seen[lose_at + 1:] == [1] * (len(want) - lose_at - 1)
+        else:                                 # the retry goes out complete
+            assert seen == want
+        await chip.wait(3000)
+        _, flags, _ = await chip.spi(4, 0, 0)
+        assert (flags >> 2) & 3 == status, (other_wins, flags)
+
+@cocotb.test()
+async def i2c_arbitration_loss(dut):
+    chip = await setup(dut)
+    dut.uio_in.value = 3
+    await chip.start("i2c_multi_write.s")
+    state = {"rival_bit": None, "rises": 0}
+
+    async def bus():                          # rival controller + ACKing target
+        scl, rises = 1, 0
+        while True:
+            await FallingEdge(dut.clk)
+            low = int(dut.uio_oe.value) & ~int(dut.uio_out.value)
+            new_scl = int(not low & 2)
+            if new_scl and not scl:
+                rises += 1
+            rival = state["rival_bit"] == rises % 9 and rises <= 9
+            ack = rises % 9 == 0 and rises > 0
+            sda = int(not (low & 1 or rival or ack))
+            if state.pop("restart", False):
+                rises = 0
+            scl = new_scl
+            dut.uio_in.value = sda | new_scl << 1
+
+    cocotb.start_soon(bus())
+    for rival_bit, status in ((None, 1), (3, 3), (None, 1)):
+        state["rival_bit"], state["restart"] = rival_bit, True
+        await chip.wait(10)
+        await chip.spi(3, 0xA0 if rival_bit is None else 0xF0, 0x55)
+        await chip.wait(30000)
+        _, flags, _ = await chip.spi(4, 0, 0)
+        assert (flags >> 2) & 3 == status, (rival_bit, flags)
+        assert int(dut.uio_oe.value) & 3 == 0     # bus released
