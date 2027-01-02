@@ -300,13 +300,17 @@ async def recv(chip, engine):
         got.append(b)
     return got
 
-async def wires(dut, fn):
+async def wires(dut, fn, chip=None):
     """External wiring: fn(uo, pulled_low) -> (ui bits 0..4, uio_in)."""
     while True:
         await FallingEdge(dut.clk)
         low = int(dut.uio_oe.value) & ~int(dut.uio_out.value) & 255
         ui, uio = fn(int(dut.uo_out.value), low)
-        dut.ui_in.value = (int(dut.ui_in.value) & 0xE0) | ui
+        if chip:                  # so that host SPI writes keep the wired bits
+            chip.ui = (chip.ui & 0xE0) | ui
+            dut.ui_in.value = chip.ui
+        else:
+            dut.ui_in.value = (int(dut.ui_in.value) & 0xE0) | ui
         dut.uio_in.value = uio
 
 @cocotb.test()
@@ -600,3 +604,378 @@ async def i2c_target_matches_address(dut):
         result = await recv(chip, 0)
         assert len(result) == 1 and result[0] & 1 == (0 if ours else 1), result
         assert await recv(chip, 1) == ([address] if ours else [])
+
+
+# ---- firmware: UART variants ----
+
+def frame_bits(byte, parity=None, stop=1):
+    bits = [0] + [(byte >> i) & 1 for i in range(8)]
+    return bits + ([] if parity is None else [parity]) + [stop]
+
+async def line_in(chip, bits, period):
+    for b in bits:
+        chip.pin(0, b)
+        await chip.wait(period)
+    chip.pin(0, 1)
+    await chip.wait(period)
+
+async def line_out(chip, count, period):
+    while chip.out(0):
+        await FallingEdge(chip.dut.clk)
+    await chip.wait(period // 2)
+    got = []
+    for _ in range(count):
+        got.append(chip.out(0))
+        await chip.wait(period)
+    return got
+
+async def uart_baud(dut, tag, period):
+    chip = await setup(dut)
+    await chip.start(f"uart_tx_{tag}.s")
+    for byte in (0x00, 0x96):
+        task = cocotb.start_soon(line_out(chip, 10, period))
+        await chip.spi(3, byte)
+        assert await task == frame_bits(byte)
+        await chip.wait(period)
+    await chip.start(f"uart_rx_{tag}.s")
+    for byte in (0x5A, 0xFF):
+        await line_in(chip, frame_bits(byte), period)
+        assert await chip.read() == byte
+
+@cocotb.test()
+async def uart_9600_baud(dut):
+    await uart_baud(dut, "9600", 6250)
+
+@cocotb.test()
+async def uart_1m_baud(dut):
+    await uart_baud(dut, "1m", 60)
+
+@cocotb.test()
+async def uart_framing_error(dut):
+    chip = await setup(dut)
+    await chip.start("uart_rx_check.s")
+    for stop, status in ((0, 2), (1, 0)):
+        await line_in(chip, frame_bits(0x41, stop=stop), 521)
+        _, flags, byte = await chip.spi(4, 0, 0)
+        assert (flags >> 2) & 3 == status and bool(flags & 2) == bool(stop)
+    assert byte == 0x41
+
+@cocotb.test()
+async def uart_parity(dut):
+    chip = await setup(dut)
+    await chip.start("uart_tx_parity.s")
+    for byte in (0x07, 0x33):
+        parity = bin(byte).count("1") & 1
+        task = cocotb.start_soon(line_out(chip, 11, 521))
+        await chip.spi(3, byte, parity)
+        assert await task == frame_bits(byte, parity)
+        await chip.wait(600)
+    await chip.start("uart_rx_parity.s")
+    await line_in(chip, frame_bits(0xA7, parity=1), 521)
+    assert await chip.read() == 0xA7
+    assert (await chip.read()) >> 7 == 1
+
+# ---- firmware: SPI modes and multi-byte target ----
+
+def spi_wiring(uo, low):
+    return ((uo >> 3 & 1) | (uo >> 1 & 1) << 1 | (uo & 1) << 2 |
+            (uo >> 2 & 1) << 3, 0)
+
+async def spi_monitor(dut, mode, mosi, idle):
+    """Samples MOSI on the edge the SPI mode defines."""
+    sample_level = int(mode in (0, 3))          # rising for modes 0 and 3
+    last = None
+    while True:
+        await FallingEdge(dut.clk)
+        uo = int(dut.uo_out.value)
+        sck, cs = uo >> 1 & 1, uo >> 2 & 1
+        if last is not None and cs != last[1]:
+            idle.append(sck)                     # SCK level when CS moves
+        if last is not None and not cs and sck != last[0] and sck == sample_level:
+            mosi.append(uo & 1)
+        last = (sck, cs)
+
+def to_bytes(bits):
+    return [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+
+async def spi_mode_case(dut, mode):
+    chip = await pair(dut, f"spi_mode{mode}.s", f"spi_target_mode{mode}.s", owner=0x0008)
+    cocotb.start_soon(wires(dut, spi_wiring, chip))
+    mosi, idle = [], []
+    await chip.wait(20)
+    cocotb.start_soon(spi_monitor(dut, mode, mosi, idle))
+    for request, reply in ((0xC3, 0x96), (0x5A, 0x01)):
+        await send(chip, 1, reply)
+        await chip.wait(20)
+        await send(chip, 0, request)
+        await chip.wait(400)
+        assert await recv(chip, 0) == [reply]
+        assert await recv(chip, 1) == [request]
+    assert to_bytes(mosi) == [0xC3, 0x5A]
+    assert idle and set(idle) == {mode >> 1}      # CPOL
+
+@cocotb.test()
+async def spi_mode_0(dut):
+    await spi_mode_case(dut, 0)
+
+@cocotb.test()
+async def spi_mode_1(dut):
+    await spi_mode_case(dut, 1)
+
+@cocotb.test()
+async def spi_mode_2(dut):
+    await spi_mode_case(dut, 2)
+
+@cocotb.test()
+async def spi_mode_3(dut):
+    await spi_mode_case(dut, 3)
+
+@cocotb.test()
+async def spi_target_multi_byte(dut):
+    chip = await pair(dut, "spi_mode0.s", "spi_target_burst.s", owner=0x0008)
+    cocotb.start_soon(wires(dut, spi_wiring, chip))
+    for request, reply in (([1, 2, 3, 4], [9, 8, 7, 6]), ([0xAA], [0x55])):
+        extra = [0] if len(request) > 1 else []
+        await send(chip, 1, *reply, *extra)      # one byte is fetched ahead
+        await chip.wait(20)
+        await send(chip, 0, *request)
+        await chip.wait(1200)
+        assert await recv(chip, 0) == reply
+        assert await recv(chip, 1) == request
+
+# ---- firmware: I2C register write and read ----
+
+class I2CMemory:
+    """Fake target at address 0x50 with a register pointer."""
+    def __init__(self):
+        self.mem, self.ptr = [0] * 256, 0
+        self.highs, self.lows, self.events = [], [], []
+
+    async def run(self, dut):
+        scl = sda = 1
+        pull = False                        # target holding SDA low
+        since = 0
+        state, shift, n, first = "idle", 0, 0, True
+        while True:
+            await FallingEdge(dut.clk)
+            low = int(dut.uio_oe.value) & ~int(dut.uio_out.value)
+            new_scl = int(not low & 2)
+            new_sda = int(not (low & 1 or pull))
+            since += 1
+            if scl and new_scl and new_sda != sda:
+                if not new_sda:
+                    state, shift, n, first = "write", 0, 0, True
+                    self.events.append("start")
+                else:
+                    state = "idle"
+                    self.events.append("stop")
+            elif new_scl and not scl:       # rising: sample
+                if state != "idle":
+                    self.lows.append(since)
+                since, n = 0, n + 1
+                if state == "write" and n <= 8:
+                    shift = shift << 1 | new_sda
+                elif state == "read" and n == 9 and new_sda:
+                    state = "idle"          # NACK from the controller
+            elif scl and not new_scl:       # falling: drive
+                if state != "idle" and n:
+                    self.highs.append(since)
+                since = 0
+                if state == "write" and n == 8:
+                    if first:
+                        ours = shift >> 1 == 0x50
+                        pull, mode = ours, "read" if shift & 1 else "write"
+                        if not ours:
+                            state = "idle"
+                    else:
+                        pull = True
+                elif n == 9:
+                    pull, n = False, 0
+                    if state == "write":
+                        if first:
+                            state, first, fresh = mode, False, True
+                        else:
+                            if fresh:
+                                self.ptr, fresh = shift, False
+                            else:
+                                self.mem[self.ptr] = shift
+                                self.ptr = (self.ptr + 1) & 255
+                        shift = 0
+                    elif state == "read":
+                        self.ptr = (self.ptr + 1) & 255
+                if state == "read":
+                    pull = n < 8 and not (self.mem[self.ptr] >> (7 - n)) & 1
+            scl, sda = new_scl, new_sda
+            dut.uio_in.value = new_sda | new_scl << 1
+
+async def i2c_memory_case(dut, program, min_high, min_low):
+    chip = await setup(dut)
+    dut.uio_in.value = 3
+    await chip.start(program)
+    target = I2CMemory()
+    cocotb.start_soon(target.run(dut))
+    slot = 7000 if min_low > 100 else 2500
+
+    async def transaction(*data):
+        await chip.spi(3, *data)
+        await chip.wait(slot * (len(data) + 4))
+
+    await transaction(0xA0, 0x10, 0xDE, 0xAD, 0x01)     # write 3 registers
+    assert target.mem[0x10:0x13] == [0xDE, 0xAD, 0x01]
+    await transaction(0xA0, 0x10)                       # set the pointer
+    await chip.spi(3, 0xA1, 2)                          # read 3 bytes
+    await chip.wait(slot * 7)
+    assert await recv(chip, 0) == [0xDE, 0xAD, 0x01]
+    assert target.events == ["start", "stop"] * 3, target.events
+    assert min(target.highs) >= min_high and min(target.lows) >= min_low, (
+        min(target.highs), min(target.lows))
+    await transaction(0x22, 0x00)                       # nobody at 0x11
+    _, flags, _ = await chip.spi(4, 0, 0)
+    assert (flags >> 2) & 3 == 2
+
+@cocotb.test()
+async def i2c_write_read_100k(dut):
+    await i2c_memory_case(dut, "i2c.s", 240, 282)       # 4.0 us / 4.7 us
+
+@cocotb.test()
+async def i2c_write_read_400k(dut):
+    await i2c_memory_case(dut, "i2c_400k.s", 36, 78)    # 0.6 us / 1.3 us
+
+# ---- firmware: SWD write, JTAG shifting, PS/2 command, CAN remote ----
+
+@cocotb.test()
+async def swd_write_register(dut):
+    chip = await setup(dut)
+    await chip.start("swd_write.s")
+    value = 0x50000F00
+    data = list(value.to_bytes(4, "little")) + [bin(value).count("1") & 1]
+    header = [0x9E, 0xE7] + [0xFF] * 7 + [0x00, 0xA9]
+    for ack, status in (([1, 0, 0], 1), ([0, 1, 0], 2)):
+        sent = []
+
+        async def target():
+            swclk, n = 0, 0
+            while True:
+                await FallingEdge(dut.clk)
+                oe, out = int(dut.uio_oe.value) & 1, int(dut.uio_out.value) & 1
+                new = int(dut.uo_out.value) >> 1 & 1
+                if new and not swclk:
+                    if oe:
+                        sent.append(out)
+                    else:
+                        n += 1
+                if not oe:
+                    dut.uio_in.value = ack[n - 1] if 1 <= n <= 3 else 1
+                swclk = new
+
+        task = cocotb.start_soon(target())
+        await chip.spi(3, *header, *data)
+        await chip.wait(6000)
+        task.cancel()
+        want = [1] * 56 + [(b >> i) & 1 for b in header for i in range(8)]
+        assert sent[:len(want)] == want
+        if status == 1:
+            bits = sent[len(want):len(want) + 33]
+            assert bits == [(value >> i) & 1 for i in range(32)] + [data[4]]
+        else:
+            assert len(sent) == len(want)          # never drives the data
+        _, flags, ackbyte = await chip.spi(4, 0, 0)
+        assert (flags >> 2) & 3 == status and ackbyte >> 5 == int("".join(map(str, ack[::-1])), 2)
+        await chip.start("swd_write.s")
+
+@cocotb.test()
+async def jtag_general_shift(dut):
+    chip = await setup(dut)
+    await chip.start("jtag_shift.s")
+    nxt = {"reset": ("idle", "reset"), "idle": ("idle", "seldr"),
+           "seldr": ("capture", "selir"), "capture": ("shift", "exit"),
+           "shift": ("shift", "exit"), "selir": ("reset", "reset"),
+           "exit": ("pause", "update"), "update": ("idle", "seldr"),
+           "pause": ("pause", "pause")}
+    reg = {"state": "reset", "shift": 0, "updated": None}
+
+    async def target():
+        tck = 0
+        while True:
+            await FallingEdge(dut.clk)
+            uo = int(dut.uo_out.value)
+            new = uo >> 1 & 1
+            if new and not tck:
+                state = reg["state"]
+                if state == "capture":
+                    reg["shift"] = 0x4BA00477
+                elif state == "shift":
+                    reg["shift"] = reg["shift"] >> 1 | (uo & 1) << 31
+                reg["state"] = nxt[state][uo >> 2 & 1]
+                if reg["state"] == "update":
+                    reg["updated"] = reg["shift"]
+            elif tck and not new:
+                chip.pin(0, reg["shift"] & 1)
+            tck = new
+
+    cocotb.start_soon(target())
+    # reset, then idle -> shift-DR (TMS 0,1,0,0 LSB first); extra 0s idle first
+    await chip.spi(3, 0, 0xFF, 0, 0x20)
+    await chip.wait(1500)
+    assert reg["state"] == "shift", reg["state"]
+    await chip.spi(3, 1, 0x78, 1, 0x56, 1, 0x34, 2, 0x12, 0, 0x01)
+    await chip.wait(3000)
+    assert bytes(await recv(chip, 0)) == (0x4BA00477).to_bytes(4, "little")
+    assert reg["updated"] == 0x12345678 and reg["state"] == "idle"
+
+@cocotb.test()
+async def ps2_host_to_device(dut):
+    chip = await setup(dut)
+    dut.uio_in.value = 0xC0
+    await chip.start("ps2_send.s")
+    got, device = [], {"clk": 1, "data": 1}
+
+    async def bus():
+        while True:
+            await FallingEdge(dut.clk)
+            low = int(dut.uio_oe.value) & ~int(dut.uio_out.value)
+            clk = int(not low >> 6 & 1 and device["clk"])
+            data = int(not low >> 7 & 1 and device["data"])
+            dut.uio_in.value = clk << 6 | data << 7
+
+    async def keyboard():
+        def low(n):
+            return (int(dut.uio_oe.value) & ~int(dut.uio_out.value)) >> n & 1
+        while not low(6):
+            await FallingEdge(dut.clk)
+        held = 0
+        while low(6):
+            await FallingEdge(dut.clk)
+            held += 1
+        assert held >= 6000 and low(7)          # 100 us, then request to send
+        for i in range(11):
+            await chip.wait(1200)
+            device["clk"] = 0
+            await chip.wait(2400)
+            if i < 10:                          # sample at the rising edge
+                got.append(1 - low(7))
+            device["clk"] = 1
+            await chip.wait(1200)
+            if i == 9:
+                device["data"] = 0              # acknowledge
+
+    cocotb.start_soon(bus())
+    task = cocotb.start_soon(keyboard())
+    parity = 1
+    await chip.spi(3, 0xF4, 2 | (1 ^ bin(0xF4).count("1") & 1))
+    await task
+    device["data"] = 1
+    await chip.wait(200)
+    parity = 1 ^ (bin(0xF4).count("1") & 1)
+    assert got == [(0xF4 >> i) & 1 for i in range(8)] + [parity, 1], got
+    _, flags, _ = await chip.spi(4, 0, 0)
+    assert (flags >> 2) & 3 == 1
+
+@cocotb.test()
+async def can_remote_frame(dut):
+    chip = await setup(dut)
+    await chip.start("can_tx.s")
+    want = msb_bits(can_bytes(0x2A5, b"", remote=8))
+    task = cocotb.start_soon(can_bus(chip, len(want), None))
+    await chip.spi(3, *can_request(0x2A5, b"", remote=8))
+    assert await task == want

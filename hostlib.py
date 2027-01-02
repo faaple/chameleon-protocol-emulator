@@ -1,11 +1,13 @@
 """Host-side helpers: CAN frame bits and Ethernet/UDP frames."""
 import struct
 
-def can_stuffed(ident, data):
+def can_stuffed(ident, data, remote=None):
+    # remote: requested length for a remote frame (data must then be empty)
     """Reference encoder: stuffed bits from SOF to the end of the CRC."""
     def field(v, n):
         return [(v >> i) & 1 for i in range(n - 1, -1, -1)]
-    bits = [0] + field(ident, 11) + [0, 0, 0] + field(len(data), 4)
+    bits = [0] + field(ident, 11) + [int(remote is not None), 0, 0]
+    bits += field(len(data) if remote is None else remote, 4)
     for b in data:
         bits += field(b, 8)
     crc = 0
@@ -24,16 +26,17 @@ def can_stuffed(ident, data):
             run, last = 1, 1 - b
     return out
 
-def can_bytes(ident, data):
+def can_bytes(ident, data, remote=None):
     """The whole frame with CRC delimiter, ACK and EOF, padded with 1s."""
-    out = can_stuffed(ident, data) + [1] * 10
+    out = can_stuffed(ident, data, remote) + [1] * 10
     out += [1] * (-len(out) % 8)
     return bytes(int("".join(map(str, out[i:i + 8])), 2)
                  for i in range(0, len(out), 8))
 
-def can_request(ident, data):
+def can_request(ident, data, remote=None):
     """Bytes to queue for programs/can_tx.s (the chip stuffs and adds the CRC)."""
-    head = (ident << 7 | len(data)) & 0x3FFFF        # SOF .. DLC: 19 bits
+    length = len(data) if remote is None else remote
+    head = (ident << 7 | (remote is not None) << 6 | length) & 0x3FFFF
     return bytes([ident >> 4, (head >> 3) & 255, (head & 7) << 5]) + data
 
 def udp_frame(payload, src_mac=b"\x02\x00\x00\x00\x00\x01",
