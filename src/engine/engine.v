@@ -121,12 +121,21 @@ module engine (
         endcase
     end
 
+    // Next program counter. Every jump keeps its target in ir[5:0].
+    wire jump = (op == JMP) ||
+                (op == DJNZ  && x != 0) ||
+                (op == JPIN  && level == flag) ||
+                (op == JCOND && cond_known && cond == flag);
+    wire [5:0] pc_next = !rst_n   ? 6'd0 :
+                         !execute ? pc :
+                         jump     ? ir[5:0] : pc + 6'd1;
+
     program_memory u_program_memory (
         .clk        (clk),
         .we         (prog_we),
         .write_addr (prog_addr),
         .write_data (prog_data),
-        .read_addr  (pc),
+        .next_addr  (pc_next),
         .instruction(ir)
     );
 
@@ -163,8 +172,9 @@ module engine (
     assign rx_data  = isr;
 
     always @(posedge clk) begin
+        pc <= pc_next;
+
         if (!rst_n) begin
-            pc     <= 0;
             delay  <= 0;
             x      <= 0;
             waited <= 0;
@@ -179,7 +189,6 @@ module engine (
             if (osr_shift)                    // xfer tx in progress
                 osr <= imm[7] ? {osr[6:0], 1'b0} : {1'b0, osr[7:1]};
         end else begin
-            pc    <= pc + 1'b1;
             delay <= has_delay ? ir[5:0] : 6'd0;
 
             case (op)
@@ -209,21 +218,8 @@ module engine (
                     x <= imm;
 
                 DJNZ:
-                    if (x != 0) begin
-                        x  <= x - 1'b1;
-                        pc <= imm[5:0];
-                    end
-
-                JMP:
-                    pc <= imm[5:0];
-
-                JPIN:
-                    if (level == flag)
-                        pc <= ir[5:0];
-
-                JCOND:
-                    if (cond_known && cond == flag)
-                        pc <= ir[5:0];
+                    if (x != 0)
+                        x <= x - 1'b1;
 
                 XFER: begin
                     if (osr_shift)
